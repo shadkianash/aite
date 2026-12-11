@@ -23,6 +23,7 @@ ENV_KEYS = (
     "API_ROOT_PATH",
     "API_DOCS_ENABLED",
     "SERVE_UI",
+    "SETTINGS_OVERRIDES_ENABLED",
     "API_CORS_ORIGINS",
     "DATABASE_URL",
     "POSTGRES_HOST",
@@ -67,6 +68,7 @@ def make_settings(monkeypatch: pytest.MonkeyPatch):
     def _factory(**overrides: object) -> Settings:
         overrides.setdefault("postgres_password", "test-password")
         overrides.setdefault("log_level", "WARNING")
+        overrides.setdefault("settings_overrides_enabled", False)
         return Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
 
     return _factory

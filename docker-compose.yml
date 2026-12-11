@@ -43,6 +43,45 @@ services:
       start_period: 10s
     logging: *default-logging
 
+  # Optional bundled LLM runtime. The default deployment expects Ollama on the
+  # Docker host (host.docker.internal); enable this profile for a self-contained
+  # stack and point OLLAMA_BASE_URL at http://ollama:11434.
+  ollama:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
+    profiles: ["bundled-ai"]
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+    logging: *default-logging
+
+  # One-shot provisioning: downloads the chat and embedding models into the
+  # shared volume. Re-running is cheap because Ollama skips existing models.
+  ollama-models:
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
+    profiles: ["bundled-ai"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.1:8b}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama pull "$${OLLAMA_CHAT_MODEL}"
+        ollama pull "$${OLLAMA_EMBEDDING_MODEL}"
+    restart: "no"
+    logging: *default-logging
+
   backend:
     build:
       context: .
@@ -66,6 +105,8 @@ services:
       API_ROOT_PATH: ${API_ROOT_PATH:-}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-true}
       API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
+      SERVE_UI: ${SERVE_UI:-true}
+      SETTINGS_OVERRIDES_ENABLED: ${SETTINGS_OVERRIDES_ENABLED:-true}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-tsa}
@@ -74,6 +115,8 @@ services:
       QDRANT_URL: http://qdrant:6333
       QDRANT_API_KEY: ${QDRANT_API_KEY:-}
       # Ollama runs outside this stack; override if it is not on the Docker host.
+      # Default: Ollama already running on the Docker host. With the
+      # bundled-ai profile set OLLAMA_BASE_URL=http://ollama:11434 in .env.
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.1:8b}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
@@ -98,3 +141,4 @@ volumes:
   postgres_data:
   qdrant_data:
   backend_storage:
+  ollama_models:

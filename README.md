@@ -138,7 +138,9 @@ funcionalidad todavía**.
 - Docker Engine 24+ y Docker Compose v2.24+ (`env_file.required`).
 - Ollama accesible por red, con los modelos configurados ya descargados:
   `ollama pull llama3.1:8b` y `ollama pull nomic-embed-text` (o los que se
-  configuren en `OLLAMA_CHAT_MODEL` / `OLLAMA_EMBEDDING_MODEL`).
+  configuren en `OLLAMA_CHAT_MODEL` / `OLLAMA_EMBEDDING_MODEL`). Si no existe
+  un Ollama externo, el perfil `bundled-ai` levanta uno dentro del stack y
+  descarga los modelos automáticamente.
 - 4 GB de RAM libres como mínimo (los modelos de Ollama corren fuera del stack).
 
 No se requiere Python en el host para el despliegue con Docker.
@@ -161,6 +163,35 @@ curl -s localhost:8000/health/live     # liveness
 
 Consola web: <http://localhost:8000/ui/> (redirige desde `/`).
 
+### Ollama incluido en el stack (opcional)
+
+El despliegue por defecto usa un Ollama externo. Para un stack autocontenido:
+
+```bash
+# En .env
+COMPOSE_PROFILES=bundled-ai
+OLLAMA_BASE_URL=http://ollama:11434
+
+docker compose up -d --build
+```
+
+Esto agrega dos servicios:
+
+| Servicio | Función |
+|---|---|
+| `ollama` | runtime de modelos, volumen `ollama_models` |
+| `ollama-models` | one-shot: `ollama pull` del modelo de chat y de embeddings |
+
+El puller se puede volver a ejecutar sin costo si los modelos ya existen:
+
+```bash
+docker compose run --rm ollama-models
+```
+
+En entornos sin salida a Internet, precargá las imágenes y los modelos
+(`docker save` / `docker load`, o copiá `~/.ollama/models` al volumen) antes de
+levantar el perfil.
+
 Documentación interactiva de la API:
 
 - Swagger UI: <http://localhost:8000/docs>
@@ -177,6 +208,7 @@ desactivar con `RUN_MIGRATIONS=false`.
 | `postgres_data` | base de datos | persistente |
 | `qdrant_data` | colecciones vectoriales | persistente |
 | `backend_storage` | uploads, procesados, informes | volumen nombrado: los bind mounts fallan si el UID del contenedor no es dueño del directorio |
+| `ollama_models` | modelos de Ollama | solo con el perfil `bundled-ai` |
 | `./knowledge-base` | documentación curada | montado **read-only**: el servicio no puede modificar su propia base de conocimiento |
 
 Para copiar un informe generado fuera del contenedor:
@@ -211,6 +243,7 @@ Toda la configuración se toma de variables de entorno (o de `.env`). Ver
 | `API_DOCS_ENABLED` | `true` | expone `/docs` y `/openapi.json` |
 | `API_CORS_ORIGINS` | vacío | lista separada por comas |
 | `SERVE_UI` | `true` | publica la consola estática en `/ui` |
+| `SETTINGS_OVERRIDES_ENABLED` | `true` | aplica al arrancar los overrides guardados en PostgreSQL |
 | `DATABASE_URL` | — | si está definida, tiene prioridad sobre `POSTGRES_*` |
 | `POSTGRES_*` | `localhost:5432/technical_support` | conexión a PostgreSQL |
 | `QDRANT_URL` | `http://localhost:6333` | endpoint de Qdrant |
@@ -237,6 +270,23 @@ Toda la configuración se toma de variables de entorno (o de `.env`). Ver
 falla al arrancar con un mensaje explícito. No se incluyen credenciales en el
 repositorio: `.env` está en `.gitignore`.
 
+### Configuración en caliente
+
+La vista **Configuración** de la consola (`GET /api/v1/settings`) lista todos los
+parámetros agrupados por componente, con su origen (`env`, `default` u
+`override`), si admiten cambio en caliente y si requieren reinicio. Los valores
+editables se guardan en la tabla `app_settings` (PostgreSQL) y se aplican:
+
+- **En caliente**: modelos de Ollama, temperatura, ventana de contexto, límites
+  del agente, límites de carga.
+- **Al reiniciar**: `OLLAMA_TIMEOUT_SECONDS`, `LOG_LEVEL`, `LOG_FORMAT`. El valor
+  queda persistido y el backend lo toma en el próximo arranque.
+
+Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`) nunca se
+devuelven: la API solo informa `configured: true/false`. Los parámetros de
+conexión (host, puerto, URL de servicios) son de solo lectura desde la consola:
+se cambian en `.env` y se reinicia el stack.
+
 ## 7. API
 
 | Método | Ruta | Descripción |
@@ -244,6 +294,9 @@ repositorio: `.env` está en `.gitignore`.
 | GET | `/health` | readiness: PostgreSQL, Qdrant y Ollama |
 | GET | `/health/live` | liveness: solo proceso vivo |
 | POST | `/api/v1/agent/query` | coordinador: clasifica y devuelve un diagnóstico estructurado |
+| GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
+| PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
+| DELETE | `/api/v1/settings/{key}` | elimina el override y vuelve al entorno/default |
 | GET | `/docs` | Swagger UI |
 | GET | `/openapi.json` | especificación OpenAPI |
 
@@ -259,6 +312,7 @@ incorporan en las fases 3, 4 y 6.
 | Consulta | envía la consulta al coordinador y renderiza el informe en 10 secciones |
 | Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
 | Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
+| Configuración | parámetros por componente, edición en caliente, reset y estado de PostgreSQL/Qdrant/Ollama |
 
 Detalles funcionales:
 
@@ -270,6 +324,9 @@ Detalles funcionales:
   validación) y botón de reintento; la consulta se puede cancelar.
 - El historial vive solo en el navegador: no hay almacenamiento del lado del
   servidor ni envío a terceros.
+- La vista Configuración muestra las dependencias (PostgreSQL, Qdrant, Ollama)
+  con su estado de health y los parámetros de cada componente; guarda solo los
+  campos modificados y avisa si alguno requiere reinicio.
 - **Sin autenticación**: pensada para una red interna de confianza. El backend
   sigue siendo independiente de la interfaz y expone la misma API REST.
 
@@ -361,6 +418,10 @@ Esquema inicial (revisión `0001`):
 - `incident_files`: archivos cargados, con nombre original, ruta de
   almacenamiento, tamaño, SHA-256 y content type.
 
+Revisión `0002`: `app_settings` guarda los overrides de configuración (una fila
+por clave, valor JSON, `updated_at`). Sin filas, todo se resuelve por entorno y
+defaults.
+
 ```bash
 docker compose exec backend alembic current
 docker compose exec backend alembic upgrade head
@@ -392,9 +453,11 @@ Cobertura actual:
 | Especialista Cortex XDR (esquema, reparación, evidencia, prompt) | 8 |
 | Supervisor (ruteo, no soportado, consolidación, fallas) | 7 |
 | Contrato HTTP de `/api/v1/agent/query` | 8 |
-| Integración: PostgreSQL, Qdrant y herramienta de incidente | 5 |
+| Configuración en caliente (registro, validación, overrides, API) | 25 |
+| Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
+| Integración: PostgreSQL, Qdrant, overrides e incidente | 6 |
 
-Resultado de la última ejecución: **75 unitarias + 5 de integración + 8 de
+Resultado de la última ejecución: **100 unitarias + 6 de integración + 8 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path

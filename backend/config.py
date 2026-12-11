@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     api_root_path: str = ""
     api_docs_enabled: bool = True
     serve_ui: bool = True
+    # Apply overrides stored in PostgreSQL at startup (configuration API).
+    settings_overrides_enabled: bool = True
     api_cors_origins: str = ""
 
     database_url: str | None = None

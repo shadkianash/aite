@@ -10,7 +10,12 @@ cybersecurity support platform).
 - Phase 2 (agents) is complete: LangGraph supervisor, Cortex XDR specialist,
   structured diagnostics, `POST /api/v1/agent/query`, anti-hallucination filters.
 - The web console is complete: static SPA at `/ui` (`frontend/`), no build step,
-  no CDN, no authentication (internal network only).
+  no CDN, no authentication (internal network only). Views: Consulta, Historial,
+  Sistema and Configuración.
+- Runtime configuration is complete: `backend/core/settings_registry.py` is the
+  catalog, overrides persist in PostgreSQL (`app_settings`, migration `0002`) and
+  are served by `GET/PATCH /api/v1/settings` + `DELETE /api/v1/settings/{key}`.
+  Secrets are never serialized; only `configured` is exposed.
 - Phases 3-6 (parsers, analysis, RAG, reports) are not implemented. Package
   directories exist but contain only docstrings. Do not add fake functionality
   there.
@@ -21,7 +26,7 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 67 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 100 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 node --check frontend/app.js && node --check frontend/lib/format.mjs
@@ -79,3 +84,12 @@ docker compose exec backend alembic upgrade head
   (returns `message.content` with a JSON report). The container reaches it via
   `host.docker.internal`.
 - `SERVE_UI=false` disables the console; `/` then returns 404.
+- Configuration tests run with `SETTINGS_OVERRIDES_ENABLED=false` so no test
+  touches PostgreSQL at startup. Use `InMemorySettingsStore` for service tests;
+  `DatabaseSettingsStore` is covered by the integration suite.
+- A new tunable must be declared in `Settings` *and* in `settings_registry.py`.
+  The registry drives validation, env/default resolution and the config UI.
+- Restart-only settings are persisted but not applied to the running process;
+  `SettingsService.update` reports them in `requires_restart`.
+- The `bundled-ai` Compose profile is opt-in and off by default; the standard
+  deployment still expects an external Ollama on `host.docker.internal`.

@@ -14,7 +14,12 @@ const MAX_QUERY = 8000;
 const HISTORY_KEY = "tsa.history.v1";
 const HISTORY_LIMIT = 25;
 const HEALTH_INTERVAL_MS = 30000;
-const VIEW_NAMES = { consult: "CONSULTA", history: "HISTORIAL", system: "SISTEMA" };
+const VIEW_NAMES = {
+  consult: "CONSULTA",
+  history: "HISTORIAL",
+  system: "SISTEMA",
+  settings: "CONFIGURACIÓN",
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,6 +45,11 @@ const els = {
   healthGrid: $("health-grid"),
   systemMeta: $("system-meta"),
   refreshHealth: $("refresh-health-btn"),
+  settingsGroups: $("settings-groups"),
+  settingsDeps: $("settings-deps"),
+  settingsStatus: $("settings-status"),
+  settingsSave: $("settings-save-btn"),
+  settingsRefresh: $("settings-refresh-btn"),
 };
 
 const state = {
@@ -49,6 +59,8 @@ const state = {
   loadingTimer: null,
   loadingStarted: 0,
   healthTimer: null,
+  health: null,
+  settings: null,
 };
 
 /* ------------------------------------------------------------- utilities --- */
@@ -123,6 +135,10 @@ function setView(name) {
   els.viewName.textContent = VIEW_NAMES[name] || name.toUpperCase();
   if (name === "history") renderHistory();
   if (name === "system") refreshHealth();
+  if (name === "settings") {
+    refreshHealth();
+    loadSettings();
+  }
 }
 
 /* -------------------------------------------------------------- composer --- */
@@ -737,9 +753,12 @@ async function refreshHealth() {
   try {
     const response = await fetch("/health", { cache: "no-store" });
     const payload = await response.json();
+    state.health = payload;
     applyConnection(payload.status);
     if (state.view === "system") renderHealth(payload);
+    if (state.view === "settings") renderDependencies();
   } catch {
+    state.health = null;
     applyConnection("unavailable");
     if (state.view === "system") {
       els.healthSummary.replaceChildren(
@@ -750,6 +769,287 @@ async function refreshHealth() {
       );
       els.healthGrid.replaceChildren();
     }
+  }
+}
+
+/* --------------------------------------------------------------- settings --- */
+
+const SOURCE_LABELS = { override: "guardado", env: "entorno", default: "default" };
+const DEPENDENCIES = [
+  {
+    name: "postgres",
+    label: "PostgreSQL",
+    service: "postgres",
+    endpoint: (items) => {
+      const host = items.get("postgres_host")?.value ?? "?";
+      const port = items.get("postgres_port")?.value ?? "?";
+      const database = items.get("postgres_db")?.value ?? "?";
+      return `${host}:${port}/${database}`;
+    },
+  },
+  {
+    name: "qdrant",
+    label: "Qdrant",
+    service: "qdrant",
+    endpoint: (items) => items.get("qdrant_url")?.value ?? "—",
+  },
+  {
+    name: "ollama",
+    label: "Ollama",
+    service: "ollama (perfil bundled-ai)",
+    endpoint: (items) => items.get("ollama_base_url")?.value ?? "—",
+  },
+];
+
+function settingsStatus(message, tone = "") {
+  els.settingsStatus.textContent = message;
+  if (tone) els.settingsStatus.dataset.tone = tone;
+  else delete els.settingsStatus.dataset.tone;
+}
+
+function settingsItemMap() {
+  const map = new Map();
+  for (const group of state.settings?.groups || []) {
+    for (const item of group.items) map.set(item.key, item);
+  }
+  return map;
+}
+
+function controlFor(item) {
+  if (!item.editable) return null;
+  if (item.kind === "bool") {
+    return el("input", {
+      class: "setting-check",
+      type: "checkbox",
+      checked: Boolean(item.value),
+      "data-key": item.key,
+      "data-kind": "bool",
+      "aria-label": item.label,
+    });
+  }
+  if (item.choices) {
+    return el(
+      "select",
+      { class: "setting-input", "data-key": item.key, "data-kind": "string", "aria-label": item.label },
+      item.choices.map((choice) =>
+        el("option", { value: choice, text: choice, selected: choice === item.value })
+      )
+    );
+  }
+  const numeric = item.kind === "int" || item.kind === "float";
+  return el("input", {
+    class: "setting-input",
+    type: numeric ? "number" : "text",
+    value: item.value ?? "",
+    step: item.kind === "float" ? "0.1" : numeric ? "1" : undefined,
+    min: item.minimum ?? undefined,
+    max: item.maximum ?? undefined,
+    "data-key": item.key,
+    "data-kind": item.kind,
+    "aria-label": item.label,
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+}
+
+function controlValue(control, kind) {
+  if (kind === "bool") return control.checked;
+  if (kind === "int" || kind === "float") {
+    if (control.value.trim() === "") return null;
+    return Number(control.value);
+  }
+  return control.value;
+}
+
+function isDirty(item, control) {
+  const value = controlValue(control, item.kind);
+  if (item.kind === "bool") return value !== Boolean(item.value);
+  if (item.kind === "int" || item.kind === "float") {
+    return value === null || Number(value) !== Number(item.value);
+  }
+  return String(value) !== String(item.value ?? "");
+}
+
+function settingRow(item) {
+  const control = controlFor(item);
+  const readonlyValue = item.secret
+    ? item.configured
+      ? "definida"
+      : "no definida"
+    : item.value === "" || item.value === null || item.value === undefined
+      ? "—"
+      : String(item.value);
+  const row = el("div", { class: "setting-row", dataset: { setting: item.key } }, [
+    el("div", { class: "setting-info" }, [
+      el("div", { class: "setting-title" }, [
+        el("span", { class: "setting-label", text: item.label }),
+        el("code", { class: "setting-env", text: item.env }),
+      ]),
+      item.description ? el("p", { class: "setting-desc", text: item.description }) : null,
+    ]),
+    el("div", { class: "setting-control" }, [
+      control || el("code", { class: "setting-value", text: readonlyValue }),
+      el("span", { class: `tag tag-${item.source}`, text: SOURCE_LABELS[item.source] || item.source }),
+      item.restart_required ? el("span", { class: "tag tag-warn", text: "requiere reinicio" }) : null,
+      item.source === "override" && item.editable
+        ? el(
+            "button",
+            {
+              class: "setting-reset",
+              type: "button",
+              on: { click: () => resetSetting(item.key) },
+            },
+            "Restablecer"
+          )
+        : null,
+    ]),
+  ]);
+
+  if (control) {
+    const onChange = () => {
+      row.dataset.dirty = isDirty(item, control) ? "true" : "false";
+      updateSaveState();
+    };
+    control.addEventListener("input", onChange);
+    control.addEventListener("change", onChange);
+  }
+  return row;
+}
+
+function settingGroup(group) {
+  return el("section", { class: "panel settings-group" }, [
+    el("header", { class: "settings-group-head" }, [
+      el("h2", { text: group.label }),
+      group.description ? el("p", { class: "settings-group-desc", text: group.description }) : null,
+    ]),
+    el("div", { class: "settings-list" }, group.items.map(settingRow)),
+  ]);
+}
+
+function updateSaveState() {
+  const dirty = [...els.settingsGroups.querySelectorAll(".setting-row")].some(
+    (row) => row.dataset.dirty === "true"
+  );
+  els.settingsSave.disabled = !dirty;
+}
+
+function renderDependencies() {
+  const items = settingsItemMap();
+  const components = new Map((state.health?.components || []).map((item) => [item.name, item]));
+  els.settingsDeps.replaceChildren(
+    ...DEPENDENCIES.map((dependency) => {
+      const component = components.get(dependency.name);
+      const status = component?.status || "unavailable";
+      return el("div", { class: "dep-row" }, [
+        el("span", { class: "dep-name" }, [
+          el("span", { class: "led", dataset: { tone: healthTone(status) } }),
+          dependency.label,
+        ]),
+        el("code", { class: "dep-endpoint", text: dependency.endpoint(items) }),
+        el("span", {
+          class: "dep-service",
+          text: `${COMPONENT_STATUS[status] || status} · servicio ${dependency.service}`,
+        }),
+        el("span", { class: "dep-detail", text: component?.detail || "sin datos de health" }),
+      ]);
+    })
+  );
+}
+
+function renderSettings() {
+  if (!state.settings) return;
+  els.settingsGroups.replaceChildren(...state.settings.groups.map(settingGroup));
+  renderDependencies();
+  updateSaveState();
+}
+
+function collectChanges() {
+  const map = settingsItemMap();
+  const values = {};
+  const invalid = [];
+  for (const control of els.settingsGroups.querySelectorAll("[data-key]")) {
+    const item = map.get(control.dataset.key);
+    if (!item || !isDirty(item, control)) continue;
+    const value = controlValue(control, item.kind);
+    if ((item.kind === "int" || item.kind === "float") && (value === null || Number.isNaN(value))) {
+      invalid.push(item.label);
+      continue;
+    }
+    values[item.key] = value;
+  }
+  return { values, invalid };
+}
+
+async function saveSettings() {
+  const { values, invalid } = collectChanges();
+  if (invalid.length) {
+    settingsStatus(`Valores inválidos: ${invalid.join(", ")}.`, "bad");
+    return;
+  }
+  if (!Object.keys(values).length) {
+    settingsStatus("No hay cambios para guardar.");
+    return;
+  }
+  els.settingsSave.disabled = true;
+  try {
+    const response = await fetch("/api/v1/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      settingsStatus(parseApiError(payload, response.status), "bad");
+      updateSaveState();
+      return;
+    }
+    state.settings = payload.snapshot;
+    renderSettings();
+    const parts = [];
+    if (payload.applied.length) parts.push(`Aplicado en caliente: ${payload.applied.join(", ")}`);
+    if (payload.requires_restart.length) {
+      parts.push(`Requiere reinicio: ${payload.requires_restart.join(", ")}`);
+    }
+    settingsStatus(`Guardado. ${parts.join(". ")}.`, payload.requires_restart.length ? "warn" : "ok");
+  } catch {
+    settingsStatus("No se pudo contactar al backend.", "bad");
+    updateSaveState();
+  }
+}
+
+async function resetSetting(key) {
+  try {
+    const response = await fetch(`/api/v1/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      settingsStatus(parseApiError(payload, response.status), "bad");
+      return;
+    }
+    state.settings = payload.snapshot;
+    renderSettings();
+    settingsStatus(`Restablecido: ${key}.`, "ok");
+  } catch {
+    settingsStatus("No se pudo contactar al backend.", "bad");
+  }
+}
+
+async function loadSettings() {
+  settingsStatus("Cargando configuración…");
+  try {
+    const response = await fetch("/api/v1/settings", { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      settingsStatus(parseApiError(payload, response.status), "bad");
+      return;
+    }
+    state.settings = payload;
+    renderSettings();
+    const overrides = payload.overrides.length;
+    settingsStatus(
+      `${overrides} override(s) guardados en PostgreSQL. Entorno: ${payload.environment}.`
+    );
+  } catch {
+    settingsStatus("No se pudo contactar al backend.", "bad");
   }
 }
 
@@ -804,6 +1104,8 @@ function init() {
     }
   });
   els.refreshHealth.addEventListener("click", refreshHealth);
+  els.settingsSave.addEventListener("click", saveSettings);
+  els.settingsRefresh.addEventListener("click", loadSettings);
 
   updateCounter();
   renderEmpty();

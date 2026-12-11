@@ -17,6 +17,7 @@ from backend.agents.registry import build_specialists
 from backend.agents.supervisor import Supervisor
 from backend.api.agent import router as agent_router
 from backend.api.health import router as health_router
+from backend.api.settings import router as settings_router
 from backend.config import Settings, get_settings
 from backend.core.clients.ollama import OllamaClient
 from backend.core.clients.qdrant import QdrantVectorStore
@@ -24,6 +25,7 @@ from backend.core.db import Database
 from backend.core.health import build_health_service
 from backend.core.logging import configure_logging
 from backend.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from backend.core.settings_service import DatabaseSettingsStore, SettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pool_size=settings.postgres_pool_size,
         pool_timeout=settings.postgres_pool_timeout_seconds,
     )
+    app.state.database = database
+    settings_service = SettingsService(settings, DatabaseSettingsStore(database))
+    if settings.settings_overrides_enabled:
+        await settings_service.load_overrides()
+    app.state.settings_service = settings_service
+
     qdrant = QdrantVectorStore(
         settings.qdrant_url,
         api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
@@ -55,7 +63,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     ollama = OllamaClient(settings.ollama_base_url, timeout_seconds=settings.ollama_timeout_seconds)
 
-    app.state.database = database
     app.state.qdrant = qdrant
     app.state.ollama = ollama
     app.state.health_service = build_health_service(
@@ -121,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(agent_router)
+    app.include_router(settings_router)
 
     if settings.serve_ui:
         if not FRONTEND_DIR.is_dir():

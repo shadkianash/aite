@@ -29,6 +29,9 @@
         <button class="rail-btn" type="button" data-view="system" aria-label="Sistema" title="Sistema">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>
         </button>
+        <button class="rail-btn" type="button" data-view="settings" aria-label="Configuración" title="Configuración">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -154,6 +157,28 @@
               <li>Sin control de acceso: no expongas esta consola fuera de la red interna.</li>
             </ul>
           </section>
+        </section>
+        <section class="view" id="view-settings" aria-labelledby="settings-title" hidden>
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Infraestructura</p>
+              <h1 id="settings-title">Configuración</h1>
+            </div>
+            <div class="view-actions">
+              <button type="button" class="btn btn-quiet" id="settings-refresh-btn">Recargar</button>
+              <button type="button" class="btn btn-primary" id="settings-save-btn" disabled>Guardar cambios</button>
+            </div>
+          </div>
+
+          <p class="lede">
+            Todos los parámetros del servicio, agrupados por componente. Los cambios se
+            guardan en PostgreSQL; los secretos nunca se muestran.
+          </p>
+
+          <p class="settings-status" id="settings-status" role="status" aria-live="polite"></p>
+
+          <div class="deps" id="settings-deps"></div>
+          <div class="settings-groups" id="settings-groups"></div>
         </section>
       </main>
 
