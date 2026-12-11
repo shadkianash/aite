@@ -11,6 +11,9 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from backend.agents.registry import build_specialists
+from backend.agents.supervisor import Supervisor
+from backend.api.agent import router as agent_router
 from backend.api.health import router as health_router
 from backend.config import Settings, get_settings
 from backend.core.clients.ollama import OllamaClient
@@ -54,6 +57,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.health_service = build_health_service(
         settings, database=database, qdrant=qdrant, ollama=ollama
     )
+    specialists = build_specialists(settings=settings, llm=ollama, database=database)
+    app.state.specialists = specialists
+    app.state.supervisor = Supervisor(settings=settings, llm=ollama, specialists=specialists)
     app.state.started_at = time.monotonic()
 
     logger.info(
@@ -109,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(health_router)
+    app.include_router(agent_router)
     app.add_exception_handler(Exception, _unhandled_exception_handler)
     return app
 

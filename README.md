@@ -4,10 +4,12 @@ Plataforma local de asistencia técnica basada en IA para equipos de soporte de
 soluciones de ciberseguridad. El primer especialista será **Palo Alto Networks
 Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
 
-> **Estado: Fase 1 (Scaffolding) completada.**
-> Están implementados la estructura del proyecto, la configuración, la API base,
-> la conectividad con PostgreSQL, Qdrant y Ollama, las migraciones y el health
-> check. Los agentes, parsers, análisis y RAG se implementan en las fases 2 a 6
+> **Estado: Fase 2 (agente básico) completada.**
+> Fase 1: estructura, configuración, API base, PostgreSQL/Qdrant/Ollama,
+> migraciones y health check.
+> Fase 2: coordinador LangGraph, especialista Cortex XDR, salida estructurada con
+> reparación y endpoint `POST /api/v1/agent/query`.
+> Parsers, análisis, RAG e informes llegan en las fases 3 a 6
 > (ver [Roadmap](#roadmap)).
 
 ---
@@ -33,8 +35,35 @@ Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
    (docker compose)             (docker compose)             (ya desplegado)
 ```
 
+Flujo del agente (Fase 2):
+
+```
+POST /api/v1/agent/query
+        |
+   [classify]            reglas por alias + fallback LLM (solo si no hay match)
+        |
+   ¿especialista registrado? --no--> [unsupported] --> respuesta explicativa
+        | si
+   [run_specialist]
+        |
+        +-- prepare (herramientas deterministas: contexto del incidente)
+        +-- generate (Ollama, JSON schema del informe)
+        +-- validate (Pydantic) --inválido--> repair --> validate (1 reintento)
+        |
+   [consolidate]         estado final: completed | insufficient_information
+        |
+   respuesta JSON con informe de 10 secciones
+```
+
 Decisiones relevantes:
 
+- **Ruteo determinista**: el modelo no elige el siguiente nodo ni las
+  herramientas. Las aristas del grafo y las herramientas las define el código.
+- **Sin comunicación libre entre agentes**: el especialista devuelve un informe
+  estructurado y el supervisor lo consolida; no hay chat entre agentes.
+- **Antialucinación**: se descarta toda evidencia cuyo mensaje no aparezca en la
+  consulta o el contexto, y toda referencia documental si no hay documentación
+  indexada (fase 5).
 - **PostgreSQL** es la fuente de verdad de incidentes, archivos y (a partir de la
   fase 4) eventos normalizados. Los logs **no** se indexan indiscriminadamente
   en Qdrant.
@@ -70,9 +99,19 @@ Decisiones relevantes:
 │   │       ├── qdrant.py       # wrapper async de Qdrant
 │   │       └── ollama.py       # cliente async de Ollama
 │   ├── models/                 # SQLAlchemy: clients, incidents, incident_files
-│   ├── schemas/                # modelos Pydantic de la API
+│   ├── schemas/                # modelos Pydantic (API e informe de diagnóstico)
 │   ├── migrations/             # Alembic (revisión 0001)
-│   ├── agents/                 # Fase 2: supervisor y especialistas
+│   ├── agents/
+│   │   ├── supervisor.py       # coordinador LangGraph (clasificar, rutear, consolidar)
+│   │   ├── base_agent.py       # grafo base del especialista (prepare/generate/validate/repair)
+│   │   ├── technology.py       # catálogo y detección de tecnología
+│   │   ├── tooling.py          # contrato de herramientas y registro
+│   │   ├── validation.py       # filtros deterministas de evidencia y documentación
+│   │   ├── registry.py         # especialistas disponibles
+│   │   └── specialists/cortex_xdr/
+│   │       ├── agent.py        # especialista Cortex XDR
+│   │       ├── prompts.py      # reglas del especialista
+│   │       └── tools.py        # contexto de incidente (PostgreSQL)
 │   ├── parsers/                # Fase 3: detección, parsing y normalización
 │   ├── analysis/               # Fase 4: eventos, correlación, timeline
 │   ├── knowledge/              # Fase 5: ingesta y recuperación RAG
@@ -85,8 +124,9 @@ Decisiones relevantes:
 └── tests/                      # pytest: unitarios e integración
 ```
 
-Los paquetes `agents/`, `parsers/`, `analysis/`, `knowledge/` y `reports/` existen
-solo como separación de responsabilidades; **no contienen funcionalidad todavía**.
+`agents/` está implementado (Fase 2). `parsers/`, `analysis/`, `knowledge/` y
+`reports/` existen solo como separación de responsabilidades y **no contienen
+funcionalidad todavía**.
 
 ## 3. Requisitos
 
@@ -170,6 +210,12 @@ Toda la configuración se toma de variables de entorno (o de `.env`). Ver
 | `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Ollama externo |
 | `OLLAMA_CHAT_MODEL` | `llama3.1:8b` | modelo de chat |
 | `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings |
+| `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación |
+| `OLLAMA_NUM_CTX` | `8192` | ventana de contexto enviada a Ollama |
+| `AGENT_LLM_CLASSIFICATION_FALLBACK` | `true` | usar el LLM si las reglas no identifican la tecnología |
+| `AGENT_MAX_QUERY_CHARS` | `8000` | longitud máxima de consulta |
+| `AGENT_MAX_CONTEXT_CHARS` | `12000` | recorte del contexto enviado al modelo |
+| `AGENT_MAX_HISTORY_TURNS` | `10` | turnos de historial aceptados |
 | `STORAGE_ROOT` | `/app/storage` en Docker | raíz de archivos |
 | `KNOWLEDGE_BASE_ROOT` | `/app/knowledge-base` en Docker | raíz documental |
 | `UPLOAD_MAX_FILE_SIZE_MB` | `50` | límite por archivo (fase 3) |
@@ -189,11 +235,57 @@ repositorio: `.env` está en `.gitignore`.
 |---|---|---|
 | GET | `/health` | readiness: PostgreSQL, Qdrant y Ollama |
 | GET | `/health/live` | liveness: solo proceso vivo |
+| POST | `/api/v1/agent/query` | coordinador: clasifica y devuelve un diagnóstico estructurado |
 | GET | `/docs` | Swagger UI |
 | GET | `/openapi.json` | especificación OpenAPI |
 
 Los endpoints de negocio (`/api/v1/incidents`, uploads, analyze, report) se
 incorporan en las fases 3, 4 y 6.
+
+### Agente coordinador
+
+```bash
+curl -s -X POST localhost:8000/api/v1/agent/query \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Cortex XDR: el agente muestra Agent disconnected desde las 10:00"}' | jq
+```
+
+Respuesta (resumida):
+
+```json
+{
+  "conversation_id": "7f3c1d9a0b6e4a0d8c2f5b1e9a4d3c77",
+  "status": "completed",
+  "technology": "cortex_xdr",
+  "technology_label": "Palo Alto Networks Cortex XDR",
+  "specialist": "cortex_xdr",
+  "message": "El agente Cortex XDR no reporta al servidor.",
+  "report": {
+    "summary": "El agente Cortex XDR no reporta al servidor.",
+    "evidence": [{"message": "Agent disconnected", "file": "agent.log", "line": 12}],
+    "hypotheses": [{"statement": "...", "probability": "media", "reasoning": "...", "validation": "..."}],
+    "facts": [],
+    "not_available": ["Versión del agente"]
+  },
+  "warnings": [],
+  "meta": {"model": "llama3.1:8b", "latency_ms": 4210.5, "classification_source": "rules"}
+}
+```
+
+Estados posibles:
+
+| Estado | Significado |
+|---|---|
+| `completed` | informe válido con evidencia suficiente |
+| `insufficient_information` | informe válido pero sin evidencia y con datos faltantes explícitos |
+| `unsupported` | producto detectado sin especialista, o tecnología no identificada |
+| `failed` | el modelo no produjo JSON válido tras el reintento de reparación |
+
+Errores de infraestructura: **503** si Ollama no responde, **502** si responde
+con un error HTTP. Los detalles internos quedan solo en el log.
+
+El informe siempre separa hechos, hipótesis e información no disponible. El
+especialista no ejecuta acciones ni propone remediaciones automáticas.
 
 ### Semántica del health check
 
@@ -264,10 +356,19 @@ Cobertura actual:
 | Agregación de health y timeouts | 8 |
 | Contrato HTTP de `/health` y `/health/live` (incluye 503 real con servicios caídos) | 8 |
 | Cliente Ollama contra servidor HTTP local real | 5 |
-| Integración con PostgreSQL y Qdrant reales | 4 |
+| Detección de tecnología (reglas, límites de palabra, fallback LLM) | 8 |
+| Validación anti-alucinación (evidencia, documentación, hechos) | 4 |
+| Especialista Cortex XDR (esquema, reparación, evidencia, prompt) | 8 |
+| Supervisor (ruteo, no soportado, consolidación, fallas) | 7 |
+| Contrato HTTP de `/api/v1/agent/query` | 8 |
+| Integración: PostgreSQL, Qdrant y herramienta de incidente | 5 |
 
-Resultado de la última ejecución: **32 unitarias + 4 de integración, todas
+Resultado de la última ejecución: **67 unitarias + 5 de integración, todas
 aprobadas**.
+
+El servidor Ollama de las pruebas es un HTTP local real con respuestas
+guionadas: ejercita el cliente, el parseo del esquema, la reparación y los
+códigos de error sin depender de un modelo.
 
 Criterio: que el LLM genere una respuesta coherente no valida un diagnóstico.
 Las pruebas verifican contratos, estados y evidencias, no texto generado.
@@ -283,14 +384,21 @@ Implementado en esta fase:
 - Logging estructurado con `X-Request-ID` saneado (evita inyección de líneas).
 - Errores 500 genéricos: no se exponen trazas ni detalles internos al cliente.
 - Límites de subida y de archivo declarados en configuración.
+- Consultas tratadas como datos: el prompt del especialista ordena ignorar
+  instrucciones embebidas en la consulta o en los logs (fase 2).
+- Evidencia no verificable descartada antes de responder; referencias
+  documentales descartadas si no hay documentación indexada (fase 2).
+- El especialista valida que el incidente pertenezca al cliente indicado; no se
+  revela la existencia de incidentes de otros clientes (fase 2).
+- Sin herramientas de ejecución: el modelo no puede correr comandos ni tocar
+  sistemas productivos.
 
 Pendiente para las fases siguientes (requisitos del proyecto):
 
 - Validación de archivos, límites de tamaño, protección ZIP bomb y path
   traversal (fase 3).
 - Detección de secretos en logs y redacción (fase 3).
-- Tratamiento de logs como datos no confiables: el contenido **nunca** se
-  interpreta como instrucciones para el agente (fases 2-6).
+- Tratamiento de logs como datos no confiables en el pipeline de ingesta (fase 3).
 - Control de acceso, retención configurable y borrado controlado (fase 6).
 - Sin acciones de remediación automáticas ni ejecución de comandos.
 
@@ -309,7 +417,7 @@ Pendiente para las fases siguientes (requisitos del proyecto):
 | Fase | Alcance |
 |---|---|
 | 1 ✅ | Scaffolding, configuración, Docker, health check, migraciones, tests |
-| 2 | LangGraph: supervisor, especialista Cortex XDR, prompts y herramientas |
+| 2 ✅ | LangGraph: supervisor, especialista Cortex XDR, prompts, herramienta de incidente y endpoint `/api/v1/agent/query` |
 | 3 | Ingesta: upload múltiple, detección de formato, parsers, normalización |
 | 4 | Análisis: extracción de eventos, correlación, timeline, evidencias |
 | 5 | RAG: ingesta documental, embeddings, colecciones en Qdrant, retrieval |

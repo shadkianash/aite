@@ -66,6 +66,14 @@ class Settings(BaseSettings):
     ollama_chat_model: str = "llama3.1:8b"
     ollama_embedding_model: str = "nomic-embed-text"
     ollama_timeout_seconds: float = Field(default=60.0, gt=0)
+    ollama_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    ollama_num_ctx: int = Field(default=8192, ge=512)
+
+    # --- Agent layer ---
+    agent_llm_classification_fallback: bool = True
+    agent_max_query_chars: int = Field(default=8000, ge=100)
+    agent_max_context_chars: int = Field(default=12000, ge=1000)
+    agent_max_history_turns: int = Field(default=10, ge=0, le=50)
 
     storage_root: Path = PROJECT_ROOT / "storage"
     knowledge_base_root: Path = PROJECT_ROOT / "knowledge-base"

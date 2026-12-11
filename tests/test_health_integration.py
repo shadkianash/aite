@@ -55,7 +55,7 @@ async def test_health_report_with_real_dependencies(make_settings, fake_ollama):
     settings = make_settings(database_url=TEST_DATABASE_URL, qdrant_url=TEST_QDRANT_URL)
     database = Database(TEST_DATABASE_URL)
     qdrant = QdrantVectorStore(TEST_QDRANT_URL)
-    ollama = OllamaClient(fake_ollama, timeout_seconds=2)
+    ollama = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         report = await build_health_service(
             settings, database=database, qdrant=qdrant, ollama=ollama
@@ -74,7 +74,7 @@ def test_application_readiness_with_real_dependencies(make_settings, fake_ollama
     settings = make_settings(
         database_url=TEST_DATABASE_URL,
         qdrant_url=TEST_QDRANT_URL,
-        ollama_base_url=fake_ollama,
+        ollama_base_url=fake_ollama.base_url,
     )
     with TestClient(create_app(settings)) as client:
         response = client.get("/health")

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -14,6 +11,7 @@ os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
 from backend.config import Settings  # noqa: E402
+from tests.support import FakeOllamaServer  # noqa: E402
 
 ENV_KEYS = (
     "APP_NAME",
@@ -42,6 +40,12 @@ ENV_KEYS = (
     "OLLAMA_CHAT_MODEL",
     "OLLAMA_EMBEDDING_MODEL",
     "OLLAMA_TIMEOUT_SECONDS",
+    "OLLAMA_TEMPERATURE",
+    "OLLAMA_NUM_CTX",
+    "AGENT_LLM_CLASSIFICATION_FALLBACK",
+    "AGENT_MAX_QUERY_CHARS",
+    "AGENT_MAX_CONTEXT_CHARS",
+    "AGENT_MAX_HISTORY_TURNS",
     "STORAGE_ROOT",
     "KNOWLEDGE_BASE_ROOT",
     "UPLOAD_MAX_FILE_SIZE_MB",
@@ -68,31 +72,10 @@ def make_settings(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def fake_ollama() -> str:
-    """A real local HTTP server that mimics the Ollama /api/tags endpoint."""
-    models = ["llama3.1:8b", "nomic-embed-text"]
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            if self.path != "/api/tags":
-                self.send_error(404)
-                return
-            body = json.dumps({"models": [{"name": name, "size": 42} for name in models]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args: object) -> None:
-            return
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+def fake_ollama() -> FakeOllamaServer:
+    """A real local HTTP server that mimics Ollama's /api/tags and /api/chat."""
+    server = FakeOllamaServer()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
+        yield server
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+        server.close()

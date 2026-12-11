@@ -1,0 +1,246 @@
+"""Coordinator agent.
+
+Explicit state machine: classify -> route -> specialist | unsupported -> consolidate.
+The supervisor never lets specialists talk to each other and never lets the model
+choose the next node: edges are deterministic.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Literal, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from backend.agents.base_agent import BaseSpecialist, SpecialistRequest
+from backend.agents.technology import TechnologyDetector, classify_technology_with_llm
+from backend.config import Settings
+from backend.core.clients.ollama import OllamaClient
+
+logger = logging.getLogger(__name__)
+
+SupervisorStatus = Literal["completed", "insufficient_information", "unsupported", "failed"]
+
+
+@dataclass(frozen=True)
+class SupervisorRequest:
+    query: str
+    incident_id: str | None = None
+    client_id: str | None = None
+    attachments: tuple[str, ...] = ()
+    history: tuple[dict[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class SupervisorOutcome:
+    status: SupervisorStatus
+    technology: str | None
+    technology_label: str | None
+    specialist: str | None
+    message: str
+    report: dict[str, Any] | None
+    warnings: tuple[str, ...]
+    model: str
+    latency_ms: float
+    classification_source: str
+
+
+class SupervisorState(TypedDict, total=False):
+    query: str
+    incident_id: str | None
+    client_id: str | None
+    attachments: list[str]
+    history: list[dict[str, str]]
+    technology: str | None
+    technology_label: str | None
+    classification_source: str
+    specialist: str | None
+    status: SupervisorStatus
+    message: str
+    report: dict[str, Any] | None
+    warnings: list[str]
+    model: str
+
+
+class Supervisor:
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        llm: OllamaClient,
+        specialists: dict[str, BaseSpecialist],
+    ) -> None:
+        self._settings = settings
+        self._llm = llm
+        self._specialists = dict(specialists)
+        self._detector = TechnologyDetector()
+        self._graph = self._build_graph()
+
+    @property
+    def supported_technologies(self) -> list[str]:
+        return [specialist.label for specialist in self._specialists.values()]
+
+    def _build_graph(self):
+        graph = StateGraph(SupervisorState)
+        graph.add_node("classify", self._classify)
+        graph.add_node("run_specialist", self._run_specialist)
+        graph.add_node("unsupported", self._unsupported)
+        graph.add_node("consolidate", self._consolidate)
+
+        graph.add_edge(START, "classify")
+        graph.add_conditional_edges(
+            "classify",
+            self._route,
+            {"specialist": "run_specialist", "unsupported": "unsupported"},
+        )
+        graph.add_edge("run_specialist", "consolidate")
+        graph.add_edge("unsupported", "consolidate")
+        graph.add_edge("consolidate", END)
+        return graph.compile()
+
+    async def handle(self, request: SupervisorRequest) -> SupervisorOutcome:
+        started = time.perf_counter()
+        initial: SupervisorState = {
+            "query": request.query,
+            "incident_id": request.incident_id,
+            "client_id": request.client_id,
+            "attachments": list(request.attachments),
+            "history": [dict(turn) for turn in request.history],
+            "model": self._settings.ollama_chat_model,
+            "warnings": [],
+        }
+        final: SupervisorState = await self._graph.ainvoke(initial)
+        return SupervisorOutcome(
+            status=final.get("status") or "failed",
+            technology=final.get("technology"),
+            technology_label=final.get("technology_label"),
+            specialist=final.get("specialist"),
+            message=final.get("message") or "",
+            report=final.get("report"),
+            warnings=tuple(final.get("warnings") or ()),
+            model=final.get("model") or self._settings.ollama_chat_model,
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            classification_source=final.get("classification_source") or "none",
+        )
+
+    async def _classify(self, state: SupervisorState) -> SupervisorState:
+        detection = self._detector.detect(state["query"])
+        warnings = list(state.get("warnings") or [])
+
+        if detection.technology is None and self._settings.agent_llm_classification_fallback:
+            detection = await classify_technology_with_llm(
+                self._llm,
+                query=state["query"],
+                model=self._settings.ollama_chat_model,
+            )
+
+        if detection.technology is None:
+            return {
+                "technology": None,
+                "technology_label": None,
+                "classification_source": detection.source,
+                "warnings": warnings,
+            }
+
+        if len(detection.candidates) > 1:
+            others = ", ".join(
+                candidate.label
+                for candidate in detection.candidates
+                if candidate.key != detection.technology.key
+            )
+            warnings.append(
+                "La consulta menciona varias tecnologías; se priorizó "
+                f"{detection.technology.label} por sobre {others}."
+            )
+
+        return {
+            "technology": detection.technology.key,
+            "technology_label": detection.technology.label,
+            "classification_source": detection.source,
+            "warnings": warnings,
+        }
+
+    def _route(self, state: SupervisorState) -> Literal["specialist", "unsupported"]:
+        technology = state.get("technology")
+        if technology and technology in self._specialists:
+            return "specialist"
+        return "unsupported"
+
+    async def _run_specialist(self, state: SupervisorState) -> SupervisorState:
+        technology = state.get("technology")
+        specialist = self._specialists.get(technology or "")
+        if specialist is None:  # defensive: routing already guarantees this
+            return await self._unsupported(state)
+
+        result = await specialist.run(
+            SpecialistRequest(
+                query=state["query"],
+                incident_id=state.get("incident_id"),
+                client_id=state.get("client_id"),
+                attachments=tuple(state.get("attachments") or ()),
+                history=tuple(state.get("history") or ()),
+            )
+        )
+        warnings = list(state.get("warnings") or [])
+        warnings.extend(result.warnings)
+
+        if result.status == "failed" or result.report is None:
+            logger.warning(
+                "Specialist failed",
+                extra={"specialist": specialist.key, "error": result.error},
+            )
+            return {
+                "status": "failed",
+                "specialist": specialist.key,
+                "report": None,
+                "message": (
+                    "El especialista no pudo generar un diagnóstico válido. "
+                    "Revisá el estado de Ollama y reintentá."
+                ),
+                "warnings": warnings,
+                "model": result.model,
+            }
+
+        return {
+            "status": "completed",
+            "specialist": specialist.key,
+            "report": result.report.model_dump(mode="json"),
+            "message": result.report.summary,
+            "warnings": warnings,
+            "model": result.model,
+        }
+
+    async def _unsupported(self, state: SupervisorState) -> SupervisorState:
+        label = state.get("technology_label")
+        supported = ", ".join(self.supported_technologies) or "ninguno"
+        if label:
+            message = (
+                f"Detecté {label}, pero todavía no hay un especialista implementado para "
+                f"ese producto. Especialistas disponibles: {supported}."
+            )
+        else:
+            message = (
+                "No pude identificar la tecnología de la consulta. Indicá el producto y la "
+                f"versión. Especialistas disponibles: {supported}."
+            )
+        return {
+            "status": "unsupported",
+            "specialist": None,
+            "report": None,
+            "message": message,
+            "warnings": list(state.get("warnings") or []),
+        }
+
+    async def _consolidate(self, state: SupervisorState) -> SupervisorState:
+        status = state.get("status") or "failed"
+        report = state.get("report")
+
+        if status == "completed" and report is not None:
+            evidence = report.get("evidence") or []
+            needed = report.get("additional_information_needed") or []
+            if not evidence and needed:
+                status = "insufficient_information"
+
+        return {"status": status}

@@ -10,7 +10,7 @@ from backend.core.health import ComponentStatus, HealthService, OllamaProbe
 
 
 async def test_list_models_parses_tags_response(fake_ollama):
-    client = OllamaClient(fake_ollama, timeout_seconds=2)
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         models = await client.list_models()
     finally:
@@ -30,7 +30,7 @@ async def test_unreachable_ollama_raises_connection_error():
 
 
 async def test_probe_reports_ok_when_models_are_present(fake_ollama):
-    client = OllamaClient(fake_ollama, timeout_seconds=2)
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         result = await OllamaProbe(
             client, required_models=("llama3.1:8b", "nomic-embed-text")
@@ -43,7 +43,7 @@ async def test_probe_reports_ok_when_models_are_present(fake_ollama):
 
 
 async def test_probe_degrades_when_configured_model_is_missing(fake_ollama):
-    client = OllamaClient(fake_ollama, timeout_seconds=2)
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         result = await OllamaProbe(client, required_models=("mistral:7b",)).check()
     finally:
@@ -54,7 +54,7 @@ async def test_probe_degrades_when_configured_model_is_missing(fake_ollama):
 
 
 async def test_health_service_with_real_ollama_client(fake_ollama):
-    client = OllamaClient(fake_ollama, timeout_seconds=2)
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         report = await HealthService(
             [OllamaProbe(client, required_models=("llama3.1:8b",))], timeout_seconds=2

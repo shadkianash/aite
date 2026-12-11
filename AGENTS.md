@@ -7,17 +7,19 @@ cybersecurity support platform).
 
 - Phase 1 (scaffolding) is complete: FastAPI app, settings, PostgreSQL +
   Alembic, Qdrant/Ollama clients, health endpoints, Docker stack, tests.
-- Phases 2-6 (agents, parsers, analysis, RAG, reports) are not implemented.
-  Package directories exist but contain only docstrings. Do not add fake
-  functionality there.
-- First specialist will be Palo Alto Networks Cortex XDR. Never invent log
-  formats, event IDs or vendor documentation.
+- Phase 2 (agents) is complete: LangGraph supervisor, Cortex XDR specialist,
+  structured diagnostics, `POST /api/v1/agent/query`, anti-hallucination filters.
+- Phases 3-6 (parsers, analysis, RAG, reports) are not implemented. Package
+  directories exist but contain only docstrings. Do not add fake functionality
+  there.
+- First specialist is Palo Alto Networks Cortex XDR. Never invent log formats,
+  event IDs or vendor documentation.
 
 ## Commands
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 32 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 67 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose up -d --build                        # needs .env (cp .env.example .env)
@@ -32,7 +34,15 @@ docker compose exec backend alembic upgrade head
 - API routes live in `backend/api/`; response models in `backend/schemas/`.
 - Shared infrastructure (db, health, logging, clients) in `backend/core/`.
 - Tests must exercise real code paths. External HTTP dependencies are simulated
-  with a local `http.server` fixture, not mocks of our own modules.
+  with a local `http.server` fixture (`FakeOllamaServer` in `tests/support.py`),
+  not mocks of our own modules.
+- Agent graphs use explicit TypedDict state and deterministic edges. The model
+  never chooses nodes or tools; tools are called by `collect_context`.
+- Specialist output is validated with Pydantic and then sanitized
+  (`backend/agents/validation.py`): unverifiable evidence and documentation are
+  dropped before responding.
+- Never leak model/validation errors to clients: the API returns generic
+  messages, details go to the log.
 - Spanish for user-facing docs (README, knowledge-base); English for code,
   docstrings and commits.
 
@@ -47,3 +57,8 @@ docker compose exec backend alembic upgrade head
   PostgreSQL or Qdrant is unavailable. `/health/live` never touches dependencies.
 - Health probe errors are caught and sanitized on purpose: the endpoint must not
   fail and must not leak credentials.
+- LangGraph is pinned to 1.3.2 (langchain-core 1.9.4). State keys must be listed
+  in the TypedDict: LangGraph ignores undeclared channels.
+- The Ollama `format` field receives the Pydantic JSON schema of
+  `DiagnosticReport`. Requires Ollama >= 0.5 for structured outputs.
+- Agent tests assert on structure and grounding, never on prose quality.
