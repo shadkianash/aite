@@ -22,6 +22,7 @@ ENV_KEYS = (
     "API_PORT",
     "API_ROOT_PATH",
     "API_DOCS_ENABLED",
+    "SERVE_UI",
     "API_CORS_ORIGINS",
     "DATABASE_URL",
     "POSTGRES_HOST",

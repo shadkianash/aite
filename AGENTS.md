@@ -9,6 +9,8 @@ cybersecurity support platform).
   Alembic, Qdrant/Ollama clients, health endpoints, Docker stack, tests.
 - Phase 2 (agents) is complete: LangGraph supervisor, Cortex XDR specialist,
   structured diagnostics, `POST /api/v1/agent/query`, anti-hallucination filters.
+- The web console is complete: static SPA at `/ui` (`frontend/`), no build step,
+  no CDN, no authentication (internal network only).
 - Phases 3-6 (parsers, analysis, RAG, reports) are not implemented. Package
   directories exist but contain only docstrings. Do not add fake functionality
   there.
@@ -22,6 +24,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -m "not integration"     # 67 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
+node --check frontend/app.js && node --check frontend/lib/format.mjs
+node --test tests/js/format.test.mjs                 # 8 frontend helper tests
 docker compose up -d --build                        # needs .env (cp .env.example .env)
 docker compose exec backend alembic upgrade head
 ```
@@ -43,6 +47,12 @@ docker compose exec backend alembic upgrade head
   dropped before responding.
 - Never leak model/validation errors to clients: the API returns generic
   messages, details go to the log.
+- Frontend is plain ES modules with no dependencies and no build step. Render
+  data with `textContent` only; never build HTML from model or user input.
+- The CSP is strict (`default-src 'self'`, no inline scripts/styles), so keep
+  styles in `styles.css` and avoid inline `style=` attributes.
+- `frontend/app.js` must only reference element ids that exist in `index.html`;
+  `tests/test_ui.py` enforces it by parsing `$("...")` calls.
 - Spanish for user-facing docs (README, knowledge-base); English for code,
   docstrings and commits.
 
@@ -62,3 +72,10 @@ docker compose exec backend alembic upgrade head
 - The Ollama `format` field receives the Pydantic JSON schema of
   `DiagnosticReport`. Requires Ollama >= 0.5 for structured outputs.
 - Agent tests assert on structure and grounding, never on prose quality.
+- `.btn { display: inline-flex }` overrides the `hidden` attribute, so
+  `[hidden] { display: none !important }` is declared in `styles.css`. Keep it.
+- To exercise the console end to end without a real model, run a throwaway
+  HTTP stub on host port 11434 implementing `GET /api/tags` and `POST /api/chat`
+  (returns `message.content` with a JSON report). The container reaches it via
+  `host.docker.internal`.
+- `SERVE_UI=false` disables the console; `/` then returns 404.

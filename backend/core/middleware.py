@@ -62,3 +62,26 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
 def _elapsed_ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 2)
+
+
+CSP_POLICY = (
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Adds baseline security headers; CSP only for the static UI.
+
+    The Swagger UI at /docs loads assets from a CDN, so the strict policy is
+    scoped to /ui and does not affect it.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.path.startswith("/ui"):
+            response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+            response.headers.setdefault("X-Frame-Options", "DENY")
+        return response

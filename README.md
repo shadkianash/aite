@@ -4,11 +4,11 @@ Plataforma local de asistencia técnica basada en IA para equipos de soporte de
 soluciones de ciberseguridad. El primer especialista será **Palo Alto Networks
 Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
 
-> **Estado: Fase 2 (agente básico) completada.**
+> **Estado: Fase 2 (agente básico) completada, con consola web.**
 > Fase 1: estructura, configuración, API base, PostgreSQL/Qdrant/Ollama,
 > migraciones y health check.
 > Fase 2: coordinador LangGraph, especialista Cortex XDR, salida estructurada con
-> reparación y endpoint `POST /api/v1/agent/query`.
+> reparación, endpoint `POST /api/v1/agent/query` y consola web en `/ui`.
 > Parsers, análisis, RAG e informes llegan en las fases 3 a 6
 > (ver [Roadmap](#roadmap)).
 
@@ -85,6 +85,11 @@ Decisiones relevantes:
 ├── requirements.txt            # dependencias de ejecución (pinneadas)
 ├── requirements-dev.txt        # dependencias de desarrollo y test
 ├── pyproject.toml              # configuración de pytest y ruff
+├── frontend/                   # consola web (estática, sin build)
+│   ├── index.html              # shell de la SPA
+│   ├── styles.css              # sistema visual (tema oscuro tipo dossier)
+│   ├── app.js                  # vistas, fetch, historial local
+│   └── lib/format.mjs          # helpers puros (Markdown, errores, formato)
 ├── backend/
 │   ├── main.py                 # factory de la app FastAPI y lifespan
 │   ├── config.py               # Settings (pydantic-settings)
@@ -154,6 +159,8 @@ curl -s localhost:8000/health | jq     # estado agregado
 curl -s localhost:8000/health/live     # liveness
 ```
 
+Consola web: <http://localhost:8000/ui/> (redirige desde `/`).
+
 Documentación interactiva de la API:
 
 - Swagger UI: <http://localhost:8000/docs>
@@ -203,6 +210,7 @@ Toda la configuración se toma de variables de entorno (o de `.env`). Ver
 | `API_ROOT_PATH` | vacío | prefijo cuando se publica detrás de un proxy |
 | `API_DOCS_ENABLED` | `true` | expone `/docs` y `/openapi.json` |
 | `API_CORS_ORIGINS` | vacío | lista separada por comas |
+| `SERVE_UI` | `true` | publica la consola estática en `/ui` |
 | `DATABASE_URL` | — | si está definida, tiene prioridad sobre `POSTGRES_*` |
 | `POSTGRES_*` | `localhost:5432/technical_support` | conexión a PostgreSQL |
 | `QDRANT_URL` | `http://localhost:6333` | endpoint de Qdrant |
@@ -241,6 +249,29 @@ repositorio: `.env` está en `.gitignore`.
 
 Los endpoints de negocio (`/api/v1/incidents`, uploads, analyze, report) se
 incorporan en las fases 3, 4 y 6.
+
+### Consola web
+
+`GET /ui/` sirve una SPA estática incluida en la imagen (sin build ni CDN):
+
+| Vista | Función |
+|---|---|
+| Consulta | envía la consulta al coordinador y renderiza el informe en 10 secciones |
+| Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
+| Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
+
+Detalles funcionales:
+
+- Separación visual de hechos, hipótesis (con probabilidad) e información
+  faltante; la evidencia se muestra como `archivo:línea` con el mensaje original.
+- Pestaña JSON con el payload completo; descarga del informe en Markdown o JSON
+  generada en el navegador.
+- Estados de error explícitos (503 sin Ollama, 502 respuesta inválida, 422 de
+  validación) y botón de reintento; la consulta se puede cancelar.
+- El historial vive solo en el navegador: no hay almacenamiento del lado del
+  servidor ni envío a terceros.
+- **Sin autenticación**: pensada para una red interna de confianza. El backend
+  sigue siendo independiente de la interfaz y expone la misma API REST.
 
 ### Agente coordinador
 
@@ -363,8 +394,17 @@ Cobertura actual:
 | Contrato HTTP de `/api/v1/agent/query` | 8 |
 | Integración: PostgreSQL, Qdrant y herramienta de incidente | 5 |
 
-Resultado de la última ejecución: **67 unitarias + 5 de integración, todas
-aprobadas**.
+Resultado de la última ejecución: **75 unitarias + 5 de integración + 8 de
+JavaScript, todas aprobadas**.
+
+La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
+traversal, se puede deshabilitar con `SERVE_UI=false` y un test verifica que cada
+`id` usado por `app.js` exista en el HTML (evita que el cableado se desincronice).
+
+```bash
+# Helpers del frontend (Node 20+, sin dependencias)
+node --test tests/js/format.test.mjs
+```
 
 El servidor Ollama de las pruebas es un HTTP local real con respuestas
 guionadas: ejercita el cliente, el parseo del esquema, la reparación y los
@@ -392,6 +432,9 @@ Implementado en esta fase:
   revela la existencia de incidentes de otros clientes (fase 2).
 - Sin herramientas de ejecución: el modelo no puede correr comandos ni tocar
   sistemas productivos.
+- La consola se sirve con CSP estricta (`default-src 'self'`), sin scripts ni
+  estilos inline, `X-Frame-Options: DENY` y `nosniff`. Todo el contenido del
+  informe se inserta con `textContent`, nunca como HTML.
 
 Pendiente para las fases siguientes (requisitos del proyecto):
 
@@ -417,7 +460,7 @@ Pendiente para las fases siguientes (requisitos del proyecto):
 | Fase | Alcance |
 |---|---|
 | 1 ✅ | Scaffolding, configuración, Docker, health check, migraciones, tests |
-| 2 ✅ | LangGraph: supervisor, especialista Cortex XDR, prompts, herramienta de incidente y endpoint `/api/v1/agent/query` |
+| 2 ✅ | LangGraph: supervisor, especialista Cortex XDR, prompts, herramienta de incidente, endpoint `/api/v1/agent/query` y consola web |
 | 3 | Ingesta: upload múltiple, detección de formato, parsers, normalización |
 | 4 | Análisis: extracción de eventos, correlación, timeline, evidencias |
 | 5 | RAG: ingesta documental, embeddings, colecciones en Qdrant, retrieval |

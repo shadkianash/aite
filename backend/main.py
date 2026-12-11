@@ -6,10 +6,12 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.agents.registry import build_specialists
 from backend.agents.supervisor import Supervisor
@@ -21,9 +23,11 @@ from backend.core.clients.qdrant import QdrantVectorStore
 from backend.core.db import Database
 from backend.core.health import build_health_service
 from backend.core.logging import configure_logging
-from backend.core.middleware import RequestContextMiddleware
+from backend.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 
 logger = logging.getLogger(__name__)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 DESCRIPTION = """
 Local, modular AI platform that assists a technical support team working on
@@ -105,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
 
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -116,6 +121,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(agent_router)
+
+    if settings.serve_ui:
+        if not FRONTEND_DIR.is_dir():
+            raise RuntimeError(f"Frontend directory not found: {FRONTEND_DIR}")
+        app.mount("/ui", StaticFiles(directory=FRONTEND_DIR, html=True), name="ui")
+
+        @app.get("/", include_in_schema=False)
+        async def ui_root() -> RedirectResponse:
+            return RedirectResponse(url="ui/", status_code=307)
+
     app.add_exception_handler(Exception, _unhandled_exception_handler)
     return app
 

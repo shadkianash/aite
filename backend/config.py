@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_root_path: str = ""
     api_docs_enabled: bool = True
+    serve_ui: bool = True
     api_cors_origins: str = ""
 
     database_url: str | None = None

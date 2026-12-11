@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Consola local de soporte técnico asistida por IA para Palo Alto Networks Cortex XDR.">
+  <title>TSA · Consola de soporte</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0c0e'/%3E%3Cpath d='M7 8h18v4h-7v13h-4V12H7z' fill='%23f0a63c'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
+
+  <div class="shell">
+    <aside class="rail" aria-label="Navegación principal">
+      <div class="brand" aria-hidden="true">
+        <span class="brand-mark">T</span>
+        <span class="brand-dot"></span>
+      </div>
+
+      <nav class="rail-nav">
+        <button class="rail-btn is-active" type="button" data-view="consult" aria-label="Consulta" title="Consulta" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><path d="M18 15l3 3-3 3" class="accent"/></svg>
+        </button>
+        <button class="rail-btn" type="button" data-view="history" aria-label="Historial" title="Historial">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M4 9h16M9 9v10"/></svg>
+        </button>
+        <button class="rail-btn" type="button" data-view="system" aria-label="Sistema" title="Sistema">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <div class="rail-led" id="rail-led" data-tone="idle" title="Estado del sistema" aria-hidden="true"></div>
+        <span class="rail-version">v0.1</span>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumbs">
+          <span class="crumbs-root">SOPORTE TÉCNICO</span>
+          <span class="crumbs-sep">/</span>
+          <span id="view-name">CONSULTA</span>
+        </div>
+        <div class="topbar-meta">
+          <span class="conn-chip" id="conn-chip" data-tone="idle">
+            <span class="led" aria-hidden="true"></span>
+            <span id="conn-text">conectando…</span>
+          </span>
+          <span class="clock" id="clock" aria-label="Hora UTC">--:--:-- UTC</span>
+        </div>
+      </header>
+
+      <main id="main" tabindex="-1">
+        <section class="view" id="view-consult" aria-labelledby="consult-title">
+          <div class="consult-grid">
+            <div class="composer">
+              <p class="eyebrow">Consola de diagnóstico</p>
+              <h1 id="consult-title">Nueva consulta</h1>
+              <p class="lede">
+                Describí el síntoma, el producto y lo que ya verificaste. El agente responde
+                con un informe que separa hechos, hipótesis y datos faltantes.
+              </p>
+
+              <form id="query-form" novalidate>
+                <div class="field">
+                  <div class="field-head">
+                    <label for="query">Consulta</label>
+                    <span class="counter" id="query-counter">0 / 8000</span>
+                  </div>
+                  <textarea id="query" name="query" rows="6" maxlength="8000" required
+                    placeholder="Ej.: Cortex XDR, el agente del endpoint muestra 'Agent disconnected' desde las 10:00 y no reporta a la consola."></textarea>
+                </div>
+
+                <div class="examples" id="examples" aria-label="Consultas de ejemplo">
+                  <button type="button" class="example" data-example="Cortex XDR: el agente del endpoint muestra &quot;Agent disconnected&quot; desde las 10:00 y no reporta a la consola.">Agente desconectado</button>
+                  <button type="button" class="example" data-example="Cortex XDR: la consola no lista un endpoint y no sé si el agente está instalado o detenido.">Endpoint ausente</button>
+                  <button type="button" class="example" data-example="Cortex XDR: falla la actualización de contenido y el panel muestra un error genérico.">Contenido desactualizado</button>
+                </div>
+
+                <details class="advanced">
+                  <summary>Contexto del incidente <span>opcional</span></summary>
+                  <div class="advanced-body">
+                    <div class="field">
+                      <label for="incident-id">ID de incidente</label>
+                      <input id="incident-id" name="incident-id" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000">
+                    </div>
+                    <div class="field">
+                      <label for="client-id">ID de cliente</label>
+                      <input id="client-id" name="client-id" type="text" autocomplete="off" spellcheck="false" placeholder="cliente-001">
+                    </div>
+                    <p class="hint">
+                      Si indicás un incidente, el especialista consulta sus metadatos. El
+                      incidente debe pertenecer al cliente indicado.
+                    </p>
+                  </div>
+                </details>
+
+                <div class="actions">
+                  <button type="submit" class="btn btn-primary" id="submit-btn">
+                    <span class="btn-label">Analizar consulta</span>
+                    <span class="btn-spinner" aria-hidden="true"></span>
+                  </button>
+                  <button type="button" class="btn btn-ghost" id="cancel-btn" hidden>Cancelar</button>
+                  <button type="button" class="btn btn-quiet" id="clear-btn">Limpiar</button>
+                </div>
+
+                <p class="hint hint-error" id="form-error" role="alert" hidden></p>
+                <p class="hint hint-warn">
+                  Sin autenticación: usá esta consola solo en una red interna de confianza.
+                </p>
+              </form>
+            </div>
+
+            <div class="result" id="result" aria-live="polite" aria-busy="false"></div>
+          </div>
+        </section>
+
+        <section class="view" id="view-history" aria-labelledby="history-title" hidden>
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Expedientes</p>
+              <h1 id="history-title">Historial local</h1>
+            </div>
+            <button type="button" class="btn btn-quiet" id="clear-history-btn">Vaciar historial</button>
+          </div>
+          <p class="lede">
+            Guardado en este navegador (localStorage). Nada se envía a otro servicio.
+          </p>
+          <div class="history-list" id="history-list"></div>
+        </section>
+
+        <section class="view" id="view-system" aria-labelledby="system-title" hidden>
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Infraestructura</p>
+              <h1 id="system-title">Estado del sistema</h1>
+            </div>
+            <button type="button" class="btn btn-quiet" id="refresh-health-btn">Actualizar</button>
+          </div>
+
+          <div class="health-summary" id="health-summary"></div>
+          <div class="health-grid" id="health-grid"></div>
+
+          <section class="panel about" aria-labelledby="about-title">
+            <h2 id="about-title">Alcance de esta consola</h2>
+            <dl class="meta-list" id="system-meta"></dl>
+            <ul class="limits">
+              <li>Fase 2: coordinador y especialista Cortex XDR. La carga de logs llega en la fase 3.</li>
+              <li>No ejecuta comandos ni remediaciones sobre sistemas productivos.</li>
+              <li>La evidencia que no se puede verificar contra la consulta o el contexto se descarta.</li>
+              <li>Sin control de acceso: no expongas esta consola fuera de la red interna.</li>
+            </ul>
+          </section>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>Technical Support AI Agent · Fase 2</span>
+        <span class="footer-sep">·</span>
+        <a href="./../docs" target="_blank" rel="noreferrer">API</a>
+        <span class="footer-sep">·</span>
+        <span>Ollama local</span>
+      </footer>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
