@@ -1,0 +1,138 @@
+"""FastAPI application factory and ASGI entrypoint."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.agents.registry import build_specialists
+from backend.agents.supervisor import Supervisor
+from backend.api.agent import router as agent_router
+from backend.api.health import router as health_router
+from backend.config import Settings, get_settings
+from backend.core.clients.ollama import OllamaClient
+from backend.core.clients.qdrant import QdrantVectorStore
+from backend.core.db import Database
+from backend.core.health import build_health_service
+from backend.core.logging import configure_logging
+from backend.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+
+logger = logging.getLogger(__name__)
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+DESCRIPTION = """
+Local, modular AI platform that assists a technical support team working on
+cybersecurity products. Phase 1 exposes the service skeleton, its dependency
+connectivity and health reporting. Log ingestion, multi-agent analysis and RAG
+are built on top of this base.
+"""
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings: Settings = app.state.settings
+
+    database = Database(
+        settings.sqlalchemy_database_url,
+        echo=settings.postgres_echo,
+        pool_size=settings.postgres_pool_size,
+        pool_timeout=settings.postgres_pool_timeout_seconds,
+    )
+    qdrant = QdrantVectorStore(
+        settings.qdrant_url,
+        api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
+        timeout_seconds=settings.qdrant_timeout_seconds,
+        prefer_grpc=settings.qdrant_prefer_grpc,
+    )
+    ollama = OllamaClient(settings.ollama_base_url, timeout_seconds=settings.ollama_timeout_seconds)
+
+    app.state.database = database
+    app.state.qdrant = qdrant
+    app.state.ollama = ollama
+    app.state.health_service = build_health_service(
+        settings, database=database, qdrant=qdrant, ollama=ollama
+    )
+    specialists = build_specialists(settings=settings, llm=ollama, database=database)
+    app.state.specialists = specialists
+    app.state.supervisor = Supervisor(settings=settings, llm=ollama, specialists=specialists)
+    app.state.started_at = time.monotonic()
+
+    logger.info(
+        "Application started",
+        extra={
+            "environment": settings.environment,
+            "qdrant_url": settings.qdrant_url,
+            "ollama_base_url": settings.ollama_base_url,
+        },
+    )
+    try:
+        yield
+    finally:
+        await ollama.close()
+        await qdrant.close()
+        await database.close()
+        logger.info("Application stopped")
+
+
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception(
+        "Unhandled error",
+        extra={"method": request.method, "path": request.url.path},
+    )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+
+    docs_enabled = settings.api_docs_enabled
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description=DESCRIPTION,
+        root_path=settings.api_root_path,
+        lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
+    app.state.settings = settings
+
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+    if settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    app.include_router(health_router)
+    app.include_router(agent_router)
+
+    if settings.serve_ui:
+        if not FRONTEND_DIR.is_dir():
+            raise RuntimeError(f"Frontend directory not found: {FRONTEND_DIR}")
+        app.mount("/ui", StaticFiles(directory=FRONTEND_DIR, html=True), name="ui")
+
+        @app.get("/", include_in_schema=False)
+        async def ui_root() -> RedirectResponse:
+            return RedirectResponse(url="ui/", status_code=307)
+
+    app.add_exception_handler(Exception, _unhandled_exception_handler)
+    return app
+
+
+app = create_app()

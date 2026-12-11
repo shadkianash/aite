@@ -1,0 +1,95 @@
+"""Coordinator endpoint.
+
+This is the backend entry point for the future UI and for an Open WebUI external
+tool. It is not an OpenAI-compatible endpoint yet.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from backend.agents.supervisor import Supervisor, SupervisorRequest
+from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.schemas.agent import AgentMeta, AgentQueryRequest, AgentQueryResponse
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
+
+
+def get_supervisor(request: Request) -> Supervisor:
+    return request.app.state.supervisor
+
+
+@router.post(
+    "/query",
+    response_model=AgentQueryResponse,
+    summary="Consultar al agente coordinador",
+    description=(
+        "Clasifica la consulta, selecciona el especialista, ejecuta el análisis y "
+        "devuelve un diagnóstico estructurado con evidencias, hipótesis e información "
+        "faltante."
+    ),
+    responses={
+        status.HTTP_502_BAD_GATEWAY: {"description": "Ollama devolvió una respuesta inválida"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Ollama no está disponible"},
+    },
+)
+async def query_agent(
+    payload: AgentQueryRequest,
+    request: Request,
+    supervisor: Supervisor = Depends(get_supervisor),
+) -> AgentQueryResponse:
+    settings = request.app.state.settings
+    if len(payload.query) > settings.agent_max_query_chars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"La consulta supera el máximo de {settings.agent_max_query_chars} caracteres.",
+        )
+
+    history = tuple(
+        {"role": turn.role, "content": turn.content}
+        for turn in payload.history[-settings.agent_max_history_turns :]
+    )
+
+    try:
+        outcome = await supervisor.handle(
+            SupervisorRequest(
+                query=payload.query,
+                incident_id=str(payload.incident_id) if payload.incident_id else None,
+                client_id=payload.client_id,
+                attachments=tuple(payload.attachments),
+                history=history,
+            )
+        )
+    except OllamaUnavailableError:
+        logger.warning("Agent request failed: LLM unavailable")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El servicio de LLM no está disponible.",
+        ) from None
+    except OllamaResponseError:
+        logger.warning("Agent request failed: invalid LLM response")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="El servicio de LLM devolvió una respuesta inválida.",
+        ) from None
+
+    return AgentQueryResponse(
+        conversation_id=payload.conversation_id or uuid.uuid4().hex,
+        status=outcome.status,
+        technology=outcome.technology,
+        technology_label=outcome.technology_label,
+        specialist=outcome.specialist,
+        message=outcome.message,
+        report=outcome.report,
+        warnings=list(outcome.warnings),
+        meta=AgentMeta(
+            model=outcome.model,
+            latency_ms=outcome.latency_ms,
+            classification_source=outcome.classification_source,
+        ),
+    )
