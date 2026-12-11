@@ -1,0 +1,10 @@
+# Runtime dependencies (pinned; verified on Python 3.13)
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+SQLAlchemy[asyncio]==2.0.36
+psycopg[binary,pool]==3.2.3
+alembic==1.14.0
+qdrant-client==1.12.1
+httpx==0.28.1

@@ -1,0 +1,145 @@
+"""Typed application configuration sourced from environment variables.
+
+Every address, port, model and limit is configurable through environment
+variables or a local ``.env`` file. See ``.env.example`` for the full list.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class Settings(BaseSettings):
+    """Application settings.
+
+    Environment variable names are the upper-case field names (e.g.
+    ``POSTGRES_HOST``, ``QDRANT_URL``). ``DATABASE_URL``, when present, takes
+    precedence over the discrete ``POSTGRES_*`` values.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=DEFAULT_ENV_FILE,
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = "Technical Support AI Agent"
+    app_version: str = "0.1.0"
+    environment: Literal["development", "staging", "production"] = "development"
+    log_level: LogLevel = "INFO"
+    log_format: Literal["json", "console"] = "json"
+
+    api_host: str = "0.0.0.0"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_root_path: str = ""
+    api_docs_enabled: bool = True
+    api_cors_origins: str = ""
+
+    database_url: str | None = None
+    postgres_host: str = "localhost"
+    postgres_port: int = Field(default=5432, ge=1, le=65535)
+    postgres_user: str = "tsa"
+    postgres_password: SecretStr | None = None
+    postgres_db: str = "technical_support"
+    postgres_pool_size: int = Field(default=5, ge=1, le=50)
+    postgres_pool_timeout_seconds: float = Field(default=30.0, gt=0)
+    postgres_echo: bool = False
+
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: SecretStr | None = None
+    qdrant_timeout_seconds: float = Field(default=10.0, gt=0)
+    qdrant_prefer_grpc: bool = False
+
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_chat_model: str = "llama3.1:8b"
+    ollama_embedding_model: str = "nomic-embed-text"
+    ollama_timeout_seconds: float = Field(default=60.0, gt=0)
+
+    storage_root: Path = PROJECT_ROOT / "storage"
+    knowledge_base_root: Path = PROJECT_ROOT / "knowledge-base"
+
+    upload_max_file_size_mb: int = Field(default=50, ge=1)
+    upload_max_files_per_request: int = Field(default=10, ge=1)
+    upload_max_total_size_mb: int = Field(default=200, ge=1)
+    archive_max_uncompressed_size_mb: int = Field(default=500, ge=1)
+    archive_max_compression_ratio: int = Field(default=100, ge=1)
+
+    health_check_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
+
+    @field_validator("qdrant_url", "ollama_base_url")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str) -> str:
+        return value.rstrip("/")
+
+    @field_validator("qdrant_api_key", mode="before")
+    @classmethod
+    def _empty_api_key_is_none(cls, value: str | None) -> str | None:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("api_root_path")
+    @classmethod
+    def _normalize_root_path(cls, value: str) -> str:
+        value = value.strip()
+        if not value or value == "/":
+            return ""
+        return "/" + value.strip("/")
+
+    @field_validator("database_url")
+    @classmethod
+    def _validate_database_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if not value.startswith("postgresql"):
+            raise ValueError("DATABASE_URL must be a PostgreSQL URL")
+        return value
+
+    @model_validator(mode="after")
+    def _require_database_credentials(self) -> Settings:
+        if self.database_url:
+            return self
+        password = self.postgres_password.get_secret_value() if self.postgres_password else ""
+        if not password:
+            raise ValueError("Either DATABASE_URL or POSTGRES_PASSWORD must be set")
+        return self
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.api_cors_origins.split(",") if origin.strip()]
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """SQLAlchemy DSN, with the password safely URL-encoded."""
+        if self.database_url:
+            return self.database_url
+        return URL.create(
+            drivername="postgresql+psycopg",
+            username=self.postgres_user,
+            password=self.postgres_password.get_secret_value() if self.postgres_password else "",
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        ).render_as_string(hide_password=False)
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
