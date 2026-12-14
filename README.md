@@ -35,6 +35,28 @@ Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
    (docker compose)             (docker compose)             (ya desplegado)
 ```
 
+Flujo de ingesta y análisis (fases 3-6):
+
+```
+POST /incidents/{id}/upload
+        |
+   [validación]  extensión, tamaño, encoding, ZIP (traversal, bombas, symlinks)
+        |
+   [detección]   formato + tecnología (marcadores explícitos)
+        |
+   [parser]      LOG/TXT/CSV/JSON/JSONL/XML; ZIP por miembro
+        |
+   [normalización] severidad, timestamp (nunca inventado), componente, event_id
+        |
+   PostgreSQL: incident_events (mensaje original intacto)
+        |
+POST /incidents/{id}/analyze
+        |
+   [extracción] -> [timeline] -> [correlación] -> [RAG] -> [especialista opcional]
+        |
+   incident_analyses (snapshot JSON)  ->  GET /report (Markdown)
+```
+
 Flujo del agente (Fase 2):
 
 ```
@@ -64,11 +86,11 @@ Decisiones relevantes:
 - **Antialucinación**: se descarta toda evidencia cuyo mensaje no aparezca en la
   consulta o el contexto, y toda referencia documental si no hay documentación
   indexada (fase 5).
-- **PostgreSQL** es la fuente de verdad de incidentes, archivos y (a partir de la
-  fase 4) eventos normalizados. Los logs **no** se indexan indiscriminadamente
-  en Qdrant.
-- **Qdrant** almacena únicamente fragmentos documentales, con metadatos y
-  colecciones separadas por tipo de conocimiento (fase 5).
+- **PostgreSQL** es la fuente de verdad de incidentes, archivos, eventos
+  normalizados y snapshots de análisis. Los logs **no** se indexan
+  indiscriminadamente en Qdrant.
+- **Qdrant** almacena únicamente fragmentos documentales aprobados, con
+  metadatos y colecciones separadas por tipo de conocimiento.
 - **Ollama** y **Open WebUI** son servicios externos: no se crean instancias
   duplicadas. Se accede a ellos por configuración (`OLLAMA_BASE_URL`).
 - El backend es independiente de Open WebUI; la interfaz consume la API REST.
@@ -94,7 +116,12 @@ Decisiones relevantes:
 │   ├── main.py                 # factory de la app FastAPI y lifespan
 │   ├── config.py               # Settings (pydantic-settings)
 │   ├── api/
-│   │   └── health.py           # GET /health, GET /health/live
+│   │   ├── health.py           # GET /health, GET /health/live
+│   │   ├── agent.py            # POST /api/v1/agent/query
+│   │   ├── incidents.py        # CRUD de incidentes, análisis y eventos
+│   │   ├── uploads.py          # POST /incidents/{id}/upload
+│   │   ├── reports.py          # GET /incidents/{id}/report
+│   │   └── settings.py         # configuración en caliente
 │   ├── core/
 │   │   ├── db.py               # engine y sesiones async de PostgreSQL
 │   │   ├── health.py           # probes y agregación de estado
@@ -103,9 +130,9 @@ Decisiones relevantes:
 │   │   └── clients/
 │   │       ├── qdrant.py       # wrapper async de Qdrant
 │   │       └── ollama.py       # cliente async de Ollama
-│   ├── models/                 # SQLAlchemy: clients, incidents, incident_files
-│   ├── schemas/                # modelos Pydantic (API e informe de diagnóstico)
-│   ├── migrations/             # Alembic (revisión 0001)
+│   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos
+│   ├── schemas/                # modelos Pydantic (API, ingesta, informe)
+│   ├── migrations/             # Alembic (revisiones 0001-0003)
 │   ├── agents/
 │   │   ├── supervisor.py       # coordinador LangGraph (clasificar, rutear, consolidar)
 │   │   ├── base_agent.py       # grafo base del especialista (prepare/generate/validate/repair)
@@ -117,21 +144,30 @@ Decisiones relevantes:
 │   │       ├── agent.py        # especialista Cortex XDR
 │   │       ├── prompts.py      # reglas del especialista
 │   │       └── tools.py        # contexto de incidente (PostgreSQL)
-│   ├── parsers/                # Fase 3: detección, parsing y normalización
-│   ├── analysis/               # Fase 4: eventos, correlación, timeline
-│   ├── knowledge/              # Fase 5: ingesta y recuperación RAG
-│   └── reports/                # Fase 6: generación de informes
-├── knowledge-base/cortex_xdr/
-│   ├── official/               # documentación oficial del fabricante
-│   ├── internal/               # procedimientos internos
-│   └── resolved_cases/         # casos resueltos (requieren validación humana)
+│   ├── parsers/                # detección, parsers y normalización
+│   │   ├── detector.py         # formato, encoding y tecnología
+│   │   ├── generic.py          # parser de líneas configurable
+│   │   ├── structured.py       # JSON, JSONL, CSV y XML
+│   │   ├── service.py          # orquestación y topes de eventos
+│   │   └── cortex_xdr/         # detector, parser y normalizador del especialista
+│   ├── analysis/               # eventos, correlación, timeline y análisis
+│   ├── knowledge/              # embeddings, ingesta y retrieval RAG
+│   └── reports/                # generación de informes Markdown
+├── knowledge-base/
+│   ├── README.md               # formato de metadatos y flujo de aprobación
+│   └── cortex_xdr/
+│       ├── official/           # documentación oficial del fabricante
+│       ├── internal/           # procedimientos internos
+│       ├── resolved_cases/     # casos resueltos (requieren validación humana)
+│       └── technical_reference/
 ├── storage/                    # uploads, procesados e informes (datos de runtime)
 └── tests/                      # pytest: unitarios e integración
 ```
 
-`agents/` está implementado (Fase 2). `parsers/`, `analysis/`, `knowledge/` y
-`reports/` existen solo como separación de responsabilidades y **no contienen
-funcionalidad todavía**.
+Las capas están implementadas: agentes (fase 2), ingesta y parsers (fase 3),
+análisis y correlación (fase 4), RAG (fase 5) e informes (fase 6). El
+especialista Cortex XDR usa un parser genérico configurable hasta contar con
+muestras reales; no se asume ningún formato propietario.
 
 ## 3. Requisitos
 
@@ -294,14 +330,22 @@ se cambian en `.env` y se reinicia el stack.
 | GET | `/health` | readiness: PostgreSQL, Qdrant y Ollama |
 | GET | `/health/live` | liveness: solo proceso vivo |
 | POST | `/api/v1/agent/query` | coordinador: clasifica y devuelve un diagnóstico estructurado |
+| POST | `/api/v1/incidents` | crea un incidente asociado a un cliente |
+| GET | `/api/v1/incidents` | lista incidentes (filtros por cliente y estado) |
+| GET | `/api/v1/incidents/{id}` | detalle con archivos y contadores |
+| POST | `/api/v1/incidents/{id}/upload` | carga múltiple y normaliza eventos |
+| GET | `/api/v1/incidents/{id}/events` | eventos normalizados (filtro por severidad) |
+| POST | `/api/v1/incidents/{id}/analyze` | análisis determinista + RAG + especialista opcional |
+| GET | `/api/v1/incidents/{id}/analysis` | último snapshot de análisis |
+| GET | `/api/v1/incidents/{id}/report` | informe Markdown descargable |
 | GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
 | PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
 | DELETE | `/api/v1/settings/{key}` | elimina el override y vuelve al entorno/default |
 | GET | `/docs` | Swagger UI |
 | GET | `/openapi.json` | especificación OpenAPI |
 
-Los endpoints de negocio (`/api/v1/incidents`, uploads, analyze, report) se
-incorporan en las fases 3, 4 y 6.
+Todos los endpoints están documentados en Swagger UI (`/docs`). Los errores de
+validación devuelven 413/415/422 con un mensaje explícito y sin detalles internos.
 
 ### Consola web
 
@@ -375,6 +419,44 @@ con un error HTTP. Los detalles internos quedan solo en el log.
 El informe siempre separa hechos, hipótesis e información no disponible. El
 especialista no ejecuta acciones ni propone remediaciones automáticas.
 
+### Ingesta, análisis e informes
+
+```bash
+BASE=http://localhost:12000
+
+# 1. Crear incidente (aislado por cliente)
+IID=$(curl -sS -X POST $BASE/api/v1/incidents \
+  -H 'Content-Type: application/json' \
+  -d '{"client_name":"cliente-a","title":"Cortex XDR: agente desconectado"}' \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+
+# 2. Cargar uno o varios archivos (LOG/TXT/CSV/JSON/JSONL/XML/ZIP)
+curl -sS -X POST $BASE/api/v1/incidents/$IID/upload \
+  -F "files=@tests/fixtures/cortex_xdr_synthetic.log;type=text/plain"
+
+# 3. Analizar (determinista; include_agent=true requiere Ollama)
+curl -sS -X POST $BASE/api/v1/incidents/$IID/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"include_agent": false, "version": "1.0"}'
+
+# 4. Descargar el informe
+curl -sS $BASE/api/v1/incidents/$IID/report -o informe.md
+```
+
+El análisis siempre ejecuta extracción, cronología y correlación. La búsqueda
+documental y el especialista son opcionales: si Ollama o Qdrant no están
+disponibles, el análisis se completa igual y lo informa en `warnings` y
+`not_available`.
+
+Indexación documental (solo documentos `approved`):
+
+```bash
+docker compose exec backend python -m backend.knowledge.ingestion --dry-run
+docker compose exec backend python -m backend.knowledge.ingestion
+```
+
+Ver `knowledge-base/README.md` para el formato de metadatos.
+
 ### Semántica del health check
 
 Cada componente devuelve `ok`, `degraded` o `unavailable`, con latencia y detalle:
@@ -422,6 +504,15 @@ Revisión `0002`: `app_settings` guarda los overrides de configuración (una fil
 por clave, valor JSON, `updated_at`). Sin filas, todo se resuelve por entorno y
 defaults.
 
+Revisión `0003`:
+
+- `incident_events`: eventos normalizados con archivo de origen, línea,
+  timestamp original y normalizado, componente, severidad, mensaje original y
+  `event_id`. Índices por incidente+timestamp y incidente+severidad.
+- `incident_analyses`: snapshots JSON del análisis.
+- `incident_files`: metadatos de procesamiento (formato, encoding, tecnología,
+  cantidad de eventos, estado y error).
+
 ```bash
 docker compose exec backend alembic current
 docker compose exec backend alembic upgrade head
@@ -454,10 +545,16 @@ Cobertura actual:
 | Supervisor (ruteo, no soportado, consolidación, fallas) | 7 |
 | Contrato HTTP de `/api/v1/agent/query` | 8 |
 | Configuración en caliente (registro, validación, overrides, API) | 25 |
+| Detección de formato, parsers y normalización | 17 |
+| Seguridad de carga (nombres, tamaños, ZIP bomb, traversal, symlinks) | 14 |
+| Correlación, timeline e inconsistencias | 9 |
+| Ensamblado del análisis determinista | 4 |
+| Ingesta documental (chunking, metadatos, aprobación) | 6 |
+| Informes (10 secciones, hechos vs hipótesis) | 4 |
 | Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
-| Integración: PostgreSQL, Qdrant, overrides e incidente | 6 |
+| Integración: PostgreSQL, Qdrant, overrides, incidentes y RAG | 9 |
 
-Resultado de la última ejecución: **100 unitarias + 6 de integración + 8 de
+Resultado de la última ejecución: **154 unitarias + 9 de integración + 8 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
@@ -478,7 +575,7 @@ Las pruebas verifican contratos, estados y evidencias, no texto generado.
 
 ## 10. Seguridad
 
-Implementado en esta fase:
+Implementado:
 
 - Contenedor sin privilegios (UID 1000, `no-new-privileges`), sin montajes de
   escritura sobre la base de conocimiento.
@@ -486,7 +583,17 @@ Implementado en esta fase:
 - Validación estricta de configuración al arrancar (falla rápido).
 - Logging estructurado con `X-Request-ID` saneado (evita inyección de líneas).
 - Errores 500 genéricos: no se exponen trazas ni detalles internos al cliente.
-- Límites de subida y de archivo declarados en configuración.
+- Límites de subida por archivo, por request y por archivo descomprimido.
+- Validación de archivos: extensión allow-list (LOG, TXT, CSV, JSON, JSONL, XML,
+  ZIP), nombre saneado, streaming con corte al exceder el límite y borrado del
+  archivo parcial.
+- Protección ZIP: rechazo de rutas absolutas o con `..`, enlaces simbólicos,
+  entradas cifradas, ZIP anidados, duplicados, entradas vacías y bombas por
+  ratio o tamaño descomprimido.
+- Logs tratados como datos: el parser nunca interpreta instrucciones del
+  contenido, conserva el mensaje original y no inventa identificadores.
+- Detección de secretos: pendiente de redacción automática; los informes no
+  reproducen credenciales conocidas porque solo muestran mensajes de log.
 - Consultas tratadas como datos: el prompt del especialista ordena ignorar
   instrucciones embebidas en la consulta o en los logs (fase 2).
 - Evidencia no verificable descartada antes de responder; referencias
@@ -499,13 +606,11 @@ Implementado en esta fase:
   estilos inline, `X-Frame-Options: DENY` y `nosniff`. Todo el contenido del
   informe se inserta con `textContent`, nunca como HTML.
 
-Pendiente para las fases siguientes (requisitos del proyecto):
+Pendiente (requisitos del proyecto):
 
-- Validación de archivos, límites de tamaño, protección ZIP bomb y path
-  traversal (fase 3).
-- Detección de secretos en logs y redacción (fase 3).
-- Tratamiento de logs como datos no confiables en el pipeline de ingesta (fase 3).
-- Control de acceso, retención configurable y borrado controlado (fase 6).
+- Detección y redacción de secretos embebidos en logs.
+- Control de acceso, retención configurable y borrado controlado.
+- Endurecimiento del pipeline documental (antivirus, firma de documentos).
 - Sin acciones de remediación automáticas ni ejecución de comandos.
 
 ## 11. Troubleshooting
@@ -524,10 +629,10 @@ Pendiente para las fases siguientes (requisitos del proyecto):
 |---|---|
 | 1 ✅ | Scaffolding, configuración, Docker, health check, migraciones, tests |
 | 2 ✅ | LangGraph: supervisor, especialista Cortex XDR, prompts, herramienta de incidente, endpoint `/api/v1/agent/query` y consola web |
-| 3 | Ingesta: upload múltiple, detección de formato, parsers, normalización |
-| 4 | Análisis: extracción de eventos, correlación, timeline, evidencias |
-| 5 | RAG: ingesta documental, embeddings, colecciones en Qdrant, retrieval |
-| 6 | Diagnóstico, informes descargables, integración Open WebUI, endurecimiento |
+| 3 ✅ | Ingesta: upload múltiple, detección de formato, parsers, normalización, seguridad de archivos |
+| 4 ✅ | Análisis: extracción de eventos, correlación, timeline, inconsistencias, evidencias |
+| 5 ✅ | RAG: ingesta documental con aprobación humana, embeddings, 4 colecciones, retrieval filtrado |
+| 6 ⏳ | Diagnóstico integrado e informes ✅; pendiente integración Open WebUI y endurecimiento (secretos, retención, control de acceso) |
 
 Cada fase se cierra con pruebas ejecutadas, documentación actualizada y
 autorización explícita antes de cambios arquitectónicos mayores.

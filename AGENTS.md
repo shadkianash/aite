@@ -16,19 +16,32 @@ cybersecurity support platform).
   catalog, overrides persist in PostgreSQL (`app_settings`, migration `0002`) and
   are served by `GET/PATCH /api/v1/settings` + `DELETE /api/v1/settings/{key}`.
   Secrets are never serialized; only `configured` is exposed.
-- Phases 3-6 (parsers, analysis, RAG, reports) are not implemented. Package
-  directories exist but contain only docstrings. Do not add fake functionality
-  there.
-- First specialist is Palo Alto Networks Cortex XDR. Never invent log formats,
-  event IDs or vendor documentation.
+- Phase 3 (ingestion) is complete: `backend/parsers/` detects format/encoding/
+  technology, parses LOG/TXT/CSV/JSON/JSONL/XML/ZIP, normalizes severity and
+  timestamps, and stores `incident_events` (migration `0003`).
+- Phase 4 (analysis) is complete: `backend/analysis/` extracts events, builds
+  the timeline, correlates by shared `event_id`, component+window and error
+  sequences, and flags timestamp inconsistencies. Correlation never claims
+  causality.
+- Phase 5 (RAG) is complete: `backend/knowledge/` embeds with Ollama, indexes
+  approved documents into four Qdrant collections and retrieves with
+  product/version/approval filters. Ingestion is CLI-only and requires a
+  `.meta.json` sidecar.
+- Phase 6 is partially complete: `POST /incidents/{id}/analyze` and Markdown
+  reports exist. Open WebUI integration, secret redaction, retention and access
+  control are still pending.
+- First specialist is Palo Alto Networks Cortex XDR. Its parser is the
+  configurable generic parser until real samples arrive. Never invent log
+  formats, event IDs or vendor documentation.
 
 ## Commands
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 100 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 154 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
+docker compose exec backend python -m backend.knowledge.ingestion --dry-run
 node --check frontend/app.js && node --check frontend/lib/format.mjs
 node --test tests/js/format.test.mjs                 # 8 frontend helper tests
 docker compose up -d --build                        # needs .env (cp .env.example .env)
@@ -93,3 +106,33 @@ docker compose exec backend alembic upgrade head
   `SettingsService.update` reports them in `requires_restart`.
 - The `bundled-ai` Compose profile is opt-in and off by default; the standard
   deployment still expects an external Ollama on `host.docker.internal`.
+- Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
+  at import time if it is missing.
+- `backend/core/files.py` is the only place that validates names, sizes and
+  archives. Keep the parser service free of filesystem writes so it stays
+  testable with bytes.
+- Parser contract: `ParsedEvent.message` always holds the original line/record.
+  `event_id` and `component` stay `None` when not present; never synthesize them.
+  Naive or day/month-ambiguous timestamps are stored as UTC with
+  `timestamp_ambiguous=True`.
+- Format detection is content-first; extension is only a hint for `.zip`.
+  Invalid JSON/XML falls back to the line parser and reports format `log`.
+- Event cap is 200k per file (`MAX_EVENTS_PER_FILE`); excess events are counted
+  in `skipped_lines` and `truncated=True`.
+- ZIP validation rejects absolute/`..` paths, symlinks, encrypted entries,
+  nested ZIPs, duplicates, empty members, too many entries and ratio/size bombs.
+  `archive_max_*` settings drive the limits.
+- Retrieval checks that at least one collection exists before embedding; with no
+  Ollama or no collections it returns `[]` and analysis records a warning.
+  Analysis never fails because RAG or the specialist is unavailable.
+- Qdrant collections are created by ingestion (vector size from the embedding
+  model). Changing `OLLAMA_EMBEDDING_MODEL` requires reindexing; retrieval does
+  not detect dimension changes.
+- Integration tests need the published Postgres/Qdrant ports. Build the URL from
+  the resolved settings and replace `localhost` with the reachable host IP;
+  never echo the password.
+- `tests/support.py::FakeOllamaServer` also serves `/api/embed` with a
+  deterministic bag-of-words vector, which is what makes RAG integration tests
+  meaningful without a real model.
+- Report content is generated only from the stored analysis payload; do not add
+  procedures or causes that are not in the evidence or the specialist report.

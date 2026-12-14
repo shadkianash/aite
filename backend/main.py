@@ -17,7 +17,10 @@ from backend.agents.registry import build_specialists
 from backend.agents.supervisor import Supervisor
 from backend.api.agent import router as agent_router
 from backend.api.health import router as health_router
+from backend.api.incidents import router as incidents_router
+from backend.api.reports import router as reports_router
 from backend.api.settings import router as settings_router
+from backend.api.uploads import router as uploads_router
 from backend.config import Settings, get_settings
 from backend.core.clients.ollama import OllamaClient
 from backend.core.clients.qdrant import QdrantVectorStore
@@ -26,6 +29,8 @@ from backend.core.health import build_health_service
 from backend.core.logging import configure_logging
 from backend.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from backend.core.settings_service import DatabaseSettingsStore, SettingsService
+from backend.knowledge.embeddings import OllamaEmbedder
+from backend.knowledge.retrieval import KnowledgeRetriever
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +38,9 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 DESCRIPTION = """
 Local, modular AI platform that assists a technical support team working on
-cybersecurity products. Phase 1 exposes the service skeleton, its dependency
-connectivity and health reporting. Log ingestion, multi-agent analysis and RAG
-are built on top of this base.
+cybersecurity products. It ingests log files, normalizes events, correlates
+them, retrieves approved documentation and produces structured diagnostics and
+downloadable reports. Everything runs on local infrastructure.
 """
 
 
@@ -65,6 +70,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.qdrant = qdrant
     app.state.ollama = ollama
+    app.state.retriever = KnowledgeRetriever(
+        qdrant, OllamaEmbedder(ollama, settings.ollama_embedding_model)
+    )
     app.state.health_service = build_health_service(
         settings, database=database, qdrant=qdrant, ollama=ollama
     )
@@ -128,6 +136,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(agent_router)
+    app.include_router(incidents_router)
+    app.include_router(uploads_router)
+    app.include_router(reports_router)
     app.include_router(settings_router)
 
     if settings.serve_ui:

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
+import re
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -57,6 +60,15 @@ class _FakeOllamaHTTPServer(ThreadingHTTPServer):
         self.chat_requests: list[dict[str, Any]] = []
 
 
+def _embedding(text: str) -> list[float]:
+    """Deterministic bag-of-words vector so retrieval tests are meaningful."""
+    vector = [0.0] * 16
+    for word in re.findall(r"\w+", text.lower()):
+        vector[int(hashlib.md5(word.encode()).hexdigest(), 16) % 16] += 1.0
+    norm = math.sqrt(sum(value * value for value in vector)) or 1.0
+    return [value / norm for value in vector]
+
+
 class _FakeOllamaHandler(BaseHTTPRequestHandler):
     server: _FakeOllamaHTTPServer
 
@@ -67,14 +79,20 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
         self._json(200, {"models": [{"name": name, "size": 42} for name in self.server.models]})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path != "/api/chat":
-            self._json(404, {"error": "not found"})
-            return
         length = int(self.headers.get("Content-Length") or 0)
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             payload = {}
+        if self.path == "/api/embed":
+            texts = payload.get("input") or []
+            if not isinstance(texts, list):
+                texts = [str(texts)]
+            self._json(200, {"embeddings": [_embedding(text) for text in texts]})
+            return
+        if self.path != "/api/chat":
+            self._json(404, {"error": "not found"})
+            return
         self.server.chat_requests.append(payload)
 
         if not self.server.chat_responses:
