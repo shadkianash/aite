@@ -190,7 +190,7 @@ services:
   # Initial interface. It talks to the bundled Ollama; wiring it to the agent
   # API is a pending integration task.
   open-webui:
-    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:slim}
     restart: unless-stopped
     depends_on:
       ollama:

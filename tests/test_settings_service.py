@@ -47,6 +47,10 @@ def test_snapshot_lists_every_setting_and_hides_secrets(make_settings):
     assert items["qdrant_api_key"]["configured"] is False
     assert items["postgres_host"]["editable"] is False
     assert items["ollama_temperature"]["editable"] is True
+    assert items["ollama_base_url"]["editable"] is True
+    assert items["ollama_base_url"]["restart_required"] is True
+    assert items["qdrant_url"]["editable"] is True
+    assert items["qdrant_prefer_grpc"]["restart_required"] is True
 
 
 def test_source_reports_env_override_and_default(make_settings, monkeypatch):
@@ -87,6 +91,17 @@ async def test_restart_required_values_are_persisted_but_not_applied(make_settin
     assert settings.ollama_timeout_seconds == 60.0
     assert await store.load() == {"ollama_timeout_seconds": 30.0}
     assert _items(result["snapshot"])["ollama_timeout_seconds"]["source"] == "override"
+
+
+async def test_connection_settings_require_restart(make_settings):
+    settings, store, service = _service(make_settings)
+
+    result = await service.update({"ollama_base_url": "http://host.docker.internal:11434"})
+
+    assert result["requires_restart"] == ["ollama_base_url"]
+    assert result["applied"] == []
+    assert settings.ollama_base_url == "http://localhost:11434"
+    assert await store.load() == {"ollama_base_url": "http://host.docker.internal:11434"}
 
 
 @pytest.mark.parametrize(

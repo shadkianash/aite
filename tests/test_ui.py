@@ -38,10 +38,13 @@ def test_ui_assets_are_served(make_settings):
         css = client.get("/ui/styles.css")
         app_js = client.get("/ui/app.js")
         helper = client.get("/ui/lib/format.mjs")
+        incidents = client.get("/ui/incidents.mjs")
 
     assert css.status_code == 200 and "text/css" in css.headers["content-type"]
     assert app_js.status_code == 200 and "javascript" in app_js.headers["content-type"]
     assert helper.status_code == 200 and "javascript" in helper.headers["content-type"]
+    assert incidents.status_code == 200 and "javascript" in incidents.headers["content-type"]
+    assert "createIncidentsController" in incidents.text
 
 
 def test_missing_asset_returns_404(make_settings):

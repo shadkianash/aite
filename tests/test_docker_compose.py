@@ -58,3 +58,10 @@ def test_compose_uses_bundled_services_by_default() -> None:
     assert 'OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"' in text
     assert 'QDRANT_URL: "${QDRANT_URL:-http://qdrant:6333}"' in text
     assert 'POSTGRES_HOST: "postgres"' in text
+
+
+def test_open_webui_defaults_to_slim_image():
+    compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+    text = compose.read_text(encoding="utf-8")
+
+    assert "open-webui/open-webui:slim" in text

@@ -1,5 +1,7 @@
+import { createIncidentsController } from "./incidents.mjs";
 import {
   buildMarkdown,
+  formatBytes,
   formatDuration,
   formatTimestamp,
   formatUptime,
@@ -16,6 +18,7 @@ const HISTORY_LIMIT = 25;
 const HEALTH_INTERVAL_MS = 30000;
 const VIEW_NAMES = {
   consult: "CONSULTA",
+  incidents: "INCIDENTES",
   history: "HISTORIAL",
   system: "SISTEMA",
   settings: "CONFIGURACIÓN",
@@ -50,7 +53,17 @@ const els = {
   settingsStatus: $("settings-status"),
   settingsSave: $("settings-save-btn"),
   settingsRefresh: $("settings-refresh-btn"),
+  incidentsRefresh: $("incidents-refresh-btn"),
+  incidentForm: $("incident-form"),
+  incidentClient: $("incident-client"),
+  incidentTitle: $("incident-title"),
+  incidentCreate: $("incident-create-btn"),
+  incidentFormError: $("incident-form-error"),
+  incidentList: $("incident-list"),
+  incidentDetail: $("incident-detail"),
 };
+
+let incidents = null;
 
 const state = {
   view: "consult",
@@ -61,6 +74,11 @@ const state = {
   healthTimer: null,
   health: null,
   settings: null,
+  incidents: [],
+  selectedIncidentId: null,
+  incidentDetail: null,
+  incidentAnalysis: null,
+  incidentNotice: null,
 };
 
 /* ------------------------------------------------------------- utilities --- */
@@ -133,6 +151,7 @@ function setView(name) {
     else button.removeAttribute("aria-current");
   }
   els.viewName.textContent = VIEW_NAMES[name] || name.toUpperCase();
+  if (name === "incidents") incidents?.loadIncidents();
   if (name === "history") renderHistory();
   if (name === "system") refreshHealth();
   if (name === "settings") {
@@ -796,7 +815,7 @@ const DEPENDENCIES = [
   {
     name: "ollama",
     label: "Ollama",
-    service: "ollama (perfil bundled-ai)",
+    service: "ollama (stack)",
     endpoint: (items) => items.get("ollama_base_url")?.value ?? "—",
   },
 ];
@@ -1106,6 +1125,22 @@ function init() {
   els.refreshHealth.addEventListener("click", refreshHealth);
   els.settingsSave.addEventListener("click", saveSettings);
   els.settingsRefresh.addEventListener("click", loadSettings);
+  incidents = createIncidentsController({
+    els,
+    state,
+    el,
+    emptyNote,
+    statusBadge,
+    bulletList,
+    parseApiError,
+    formatTimestamp,
+    statusLabel,
+    truncate,
+    shortId,
+    formatBytes,
+  });
+  els.incidentsRefresh.addEventListener("click", () => incidents.loadIncidents());
+  els.incidentForm.addEventListener("submit", incidents.createIncident);
 
   updateCounter();
   renderEmpty();

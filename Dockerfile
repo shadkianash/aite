@@ -11,7 +11,7 @@ RUN groupadd --gid 1000 app \
     && useradd --uid 1000 --gid 1000 --create-home app
 
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --no-compile -r requirements.txt
 
 COPY alembic.ini ./
 COPY backend ./backend

@@ -220,7 +220,14 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         "Registra cada sentencia SQL. Solo para depuración.",
     ),
     SettingDefinition(
-        "qdrant_url", "QDRANT_URL", "qdrant", "URL", "string", "Endpoint HTTP de Qdrant."
+        "qdrant_url",
+        "QDRANT_URL",
+        "qdrant",
+        "URL",
+        "string",
+        "Endpoint HTTP de Qdrant. Se aplica al reiniciar el backend.",
+        editable=True,
+        restart_required=True,
     ),
     SettingDefinition(
         "qdrant_api_key",
@@ -236,9 +243,11 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         "qdrant",
         "Timeout (s)",
         "float",
-        "Timeout de las llamadas a Qdrant.",
+        "Timeout de las llamadas a Qdrant. Se aplica al reiniciar el backend.",
         minimum=1,
         maximum=300,
+        editable=True,
+        restart_required=True,
     ),
     SettingDefinition(
         "qdrant_prefer_grpc",
@@ -246,7 +255,9 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         "qdrant",
         "Preferir gRPC",
         "bool",
-        "Usa gRPC en lugar de HTTP cuando está disponible.",
+        "Usa gRPC en lugar de HTTP cuando está disponible. Se aplica al reiniciar el backend.",
+        editable=True,
+        restart_required=True,
     ),
     SettingDefinition(
         "ollama_base_url",
@@ -254,7 +265,10 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         "ollama",
         "URL",
         "string",
-        "Endpoint de Ollama (externo al stack por defecto).",
+        "Endpoint de Ollama. Por defecto el servicio incluido en el stack. "
+        "Se aplica al reiniciar el backend.",
+        editable=True,
+        restart_required=True,
     ),
     SettingDefinition(
         "ollama_chat_model",

@@ -34,6 +34,10 @@ cybersecurity support platform).
   PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
   Open WebUI. Every setting has a default in `docker-compose.yml` and is
   mirrored in `.env.example`.
+- The console has an **Incidentes** view: create incident, multi-file/ZIP
+  upload, deterministic analysis, optional Cortex XDR specialist, and Markdown
+  report download. Its controller lives in `frontend/incidents.mjs`; `app.js`
+  injects the shared helpers and `els` map.
 - First specialist is Palo Alto Networks Cortex XDR. Its parser is the
   configurable generic parser until real samples arrive. Never invent log
   formats, event IDs or vendor documentation.
@@ -42,12 +46,12 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 160 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 162 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
-node --check frontend/app.js && node --check frontend/lib/format.mjs
-node --test tests/js/format.test.mjs                 # 8 frontend helper tests
+node --check frontend/app.js && node --check frontend/incidents.mjs && node --check frontend/lib/format.mjs
+node --test tests/js/format.test.mjs                 # 9 frontend helper tests
 docker compose up -d --build                        # no .env required
 docker compose --env-file /dev/null config           # validate defaults without .env
 docker compose exec backend alembic upgrade head
@@ -123,9 +127,16 @@ docker compose exec backend alembic upgrade head
 - Compose ships local defaults for `POSTGRES_PASSWORD` and `WEBUI_SECRET_KEY`.
   Changing the password over an existing `postgres_data` volume breaks auth;
   reuse the original value or recreate the volume.
+- Open WebUI defaults to `ghcr.io/open-webui/open-webui:slim` (~222 MB
+  compressed) instead of `:main` (~1.5 GB). The slim image has no bundled
+  embedding models; keep `RAG_EMBEDDING_ENGINE=ollama`.
 - Open WebUI runs with `WEBUI_AUTH=false`, Ollama embeddings and Hugging Face
   offline flags. Do not switch it back to the default sentence-transformers
   engine: it downloads models from the Internet on first start.
+- `OLLAMA_BASE_URL`, `QDRANT_URL`, `QDRANT_TIMEOUT_SECONDS` and
+  `QDRANT_PREFER_GRPC` are editable in the console but require a backend
+  restart; overrides are persisted in PostgreSQL and applied on startup.
+  `POSTGRES_*`, ports and storage remain environment-only.
 - `tests/test_docker_compose.py` enforces that compose lists every service,
   declares every `Settings` field, has no `${VAR:?}` required values and that
   `.env.example` documents every interpolated variable. Update both files
@@ -133,6 +144,9 @@ docker compose exec backend alembic upgrade head
 - The model puller retries `OLLAMA_PULL_RETRIES` times (default 3) and exits
   non-zero on failure without blocking the API. `docker compose run --rm
   ollama-models` re-runs it.
+- Default chat model is `llama3.1:8b` (~4.7 GB). For a lighter first run,
+  `OLLAMA_CHAT_MODEL=llama3.2:3b` (~2 GB) trades some diagnostic quality for
+  download size.
 - Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
   at import time if it is missing.
 - `backend/core/files.py` is the only place that validates names, sizes and

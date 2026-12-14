@@ -23,6 +23,9 @@
         <button class="rail-btn is-active" type="button" data-view="consult" aria-label="Consulta" title="Consulta" aria-current="page">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/><path d="M18 15l3 3-3 3" class="accent"/></svg>
         </button>
+        <button class="rail-btn" type="button" data-view="incidents" aria-label="Incidentes" title="Incidentes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"/><path d="M12 12v5M9.5 14.5h5"/></svg>
+        </button>
         <button class="rail-btn" type="button" data-view="history" aria-label="Historial" title="Historial">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M4 9h16M9 9v10"/></svg>
         </button>
@@ -121,6 +124,46 @@
           </div>
         </section>
 
+
+        <section class="view" id="view-incidents" aria-labelledby="incidents-title" hidden>
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Expedientes</p>
+              <h1 id="incidents-title">Incidentes y logs</h1>
+            </div>
+            <button type="button" class="btn btn-quiet" id="incidents-refresh-btn">Actualizar</button>
+          </div>
+
+          <p class="lede">
+            Creá un incidente, subí uno o varios logs (LOG, TXT, CSV, JSON, JSONL, XML o ZIP)
+            y ejecutá el análisis. Cada archivo conserva su nombre, línea y mensaje original.
+          </p>
+
+          <div class="incidents-grid">
+            <aside class="panel incident-sidebar">
+              <h2>Nuevo incidente</h2>
+              <form id="incident-form" novalidate>
+                <div class="field">
+                  <label for="incident-client">Cliente</label>
+                  <input id="incident-client" name="client" type="text" maxlength="200"
+                    autocomplete="off" placeholder="cliente-001" required>
+                </div>
+                <div class="field">
+                  <label for="incident-title">Título</label>
+                  <input id="incident-title" name="title" type="text" maxlength="300"
+                    autocomplete="off" placeholder="Cortex XDR: agente desconectado" required>
+                </div>
+                <button type="submit" class="btn btn-primary" id="incident-create-btn">Crear incidente</button>
+                <p class="hint hint-error" id="incident-form-error" role="alert" hidden></p>
+              </form>
+
+              <h2 class="incident-list-title">Incidentes</h2>
+              <div class="incident-list" id="incident-list"></div>
+            </aside>
+
+            <div class="incident-detail" id="incident-detail" aria-live="polite"></div>
+          </div>
+        </section>
         <section class="view" id="view-history" aria-labelledby="history-title" hidden>
           <div class="view-head">
             <div>
@@ -151,7 +194,7 @@
             <h2 id="about-title">Alcance de esta consola</h2>
             <dl class="meta-list" id="system-meta"></dl>
             <ul class="limits">
-              <li>Fase 2: coordinador y especialista Cortex XDR. La carga de logs llega en la fase 3.</li>
+              <li>Ingesta de logs, correlación, RAG e informes disponibles desde la vista Incidentes.</li>
               <li>No ejecuta comandos ni remediaciones sobre sistemas productivos.</li>
               <li>La evidencia que no se puede verificar contra la consulta o el contexto se descarta.</li>
               <li>Sin control de acceso: no expongas esta consola fuera de la red interna.</li>
@@ -171,8 +214,9 @@
           </div>
 
           <p class="lede">
-            Todos los parámetros del servicio, agrupados por componente. Los cambios se
-            guardan en PostgreSQL; los secretos nunca se muestran.
+            Todos los parámetros del servicio, agrupados por componente. Los campos editables
+            se guardan en PostgreSQL y los que indican “requiere reinicio” se aplican al recrear
+            el backend. Los secretos nunca se muestran.
           </p>
 
           <p class="settings-status" id="settings-status" role="status" aria-live="polite"></p>
@@ -183,7 +227,7 @@
       </main>
 
       <footer class="footer">
-        <span>Technical Support AI Agent · Fase 2</span>
+        <span>Technical Support AI Agent · Fase 6</span>
         <span class="footer-sep">·</span>
         <a href="./../docs" target="_blank" rel="noreferrer">API</a>
         <span class="footer-sep">·</span>
