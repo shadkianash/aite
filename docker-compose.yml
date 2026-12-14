@@ -6,15 +6,75 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+# Every application setting is declared here with its default value, so the
+# stack starts with `docker compose up` without a .env file. Copy .env.example
+# to .env only to override values.
+x-backend-environment: &backend-environment
+  # --- Application ---
+  APP_NAME: "${APP_NAME:-Technical Support AI Agent}"
+  APP_VERSION: "${APP_VERSION:-0.1.0}"
+  ENVIRONMENT: "${ENVIRONMENT:-development}"
+  LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+  LOG_FORMAT: "${LOG_FORMAT:-json}"
+  # --- HTTP API ---
+  API_HOST: "0.0.0.0"
+  API_PORT: "8000"
+  API_ROOT_PATH: "${API_ROOT_PATH:-}"
+  API_DOCS_ENABLED: "${API_DOCS_ENABLED:-true}"
+  SERVE_UI: "${SERVE_UI:-true}"
+  SETTINGS_OVERRIDES_ENABLED: "${SETTINGS_OVERRIDES_ENABLED:-true}"
+  API_CORS_ORIGINS: "${API_CORS_ORIGINS:-}"
+  # --- PostgreSQL ---
+  DATABASE_URL: "${DATABASE_URL:-}"
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: "${POSTGRES_USER:-tsa}"
+  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tsa_local_dev_password}"
+  POSTGRES_DB: "${POSTGRES_DB:-technical_support}"
+  POSTGRES_POOL_SIZE: "${POSTGRES_POOL_SIZE:-5}"
+  POSTGRES_POOL_TIMEOUT_SECONDS: "${POSTGRES_POOL_TIMEOUT_SECONDS:-30}"
+  POSTGRES_ECHO: "${POSTGRES_ECHO:-false}"
+  # --- Qdrant ---
+  QDRANT_URL: "${QDRANT_URL:-http://qdrant:6333}"
+  QDRANT_API_KEY: "${QDRANT_API_KEY:-}"
+  QDRANT_TIMEOUT_SECONDS: "${QDRANT_TIMEOUT_SECONDS:-10}"
+  QDRANT_PREFER_GRPC: "${QDRANT_PREFER_GRPC:-false}"
+  # --- Ollama (bundled by default) ---
+  OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"
+  OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
+  OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
+  OLLAMA_TIMEOUT_SECONDS: "${OLLAMA_TIMEOUT_SECONDS:-60}"
+  OLLAMA_TEMPERATURE: "${OLLAMA_TEMPERATURE:-0.1}"
+  OLLAMA_NUM_CTX: "${OLLAMA_NUM_CTX:-8192}"
+  # --- Agent ---
+  AGENT_LLM_CLASSIFICATION_FALLBACK: "${AGENT_LLM_CLASSIFICATION_FALLBACK:-true}"
+  AGENT_MAX_QUERY_CHARS: "${AGENT_MAX_QUERY_CHARS:-8000}"
+  AGENT_MAX_CONTEXT_CHARS: "${AGENT_MAX_CONTEXT_CHARS:-12000}"
+  AGENT_MAX_HISTORY_TURNS: "${AGENT_MAX_HISTORY_TURNS:-10}"
+  # --- Storage ---
+  STORAGE_ROOT: "/app/storage"
+  KNOWLEDGE_BASE_ROOT: "/app/knowledge-base"
+  # --- Upload limits ---
+  UPLOAD_MAX_FILE_SIZE_MB: "${UPLOAD_MAX_FILE_SIZE_MB:-50}"
+  UPLOAD_MAX_FILES_PER_REQUEST: "${UPLOAD_MAX_FILES_PER_REQUEST:-10}"
+  UPLOAD_MAX_TOTAL_SIZE_MB: "${UPLOAD_MAX_TOTAL_SIZE_MB:-200}"
+  ARCHIVE_MAX_UNCOMPRESSED_SIZE_MB: "${ARCHIVE_MAX_UNCOMPRESSED_SIZE_MB:-500}"
+  ARCHIVE_MAX_COMPRESSION_RATIO: "${ARCHIVE_MAX_COMPRESSION_RATIO:-100}"
+  # --- Health ---
+  HEALTH_CHECK_TIMEOUT_SECONDS: "${HEALTH_CHECK_TIMEOUT_SECONDS:-3}"
+  # --- Entrypoint ---
+  RUN_MIGRATIONS: "${RUN_MIGRATIONS:-true}"
+  MIGRATION_MAX_ATTEMPTS: "${MIGRATION_MAX_ATTEMPTS:-15}"
+
 services:
   postgres:
-    image: postgres:16-alpine
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-tsa}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-technical_support}
-      TZ: ${TZ:-UTC}
+      POSTGRES_USER: "${POSTGRES_USER:-tsa}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tsa_local_dev_password}"
+      POSTGRES_DB: "${POSTGRES_DB:-technical_support}"
+      TZ: "${TZ:-UTC}"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
@@ -28,8 +88,10 @@ services:
     logging: *default-logging
 
   qdrant:
-    image: qdrant/qdrant:v1.12.4
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:v1.12.4}
     restart: unless-stopped
+    environment:
+      TZ: "${TZ:-UTC}"
     volumes:
       - qdrant_data:/qdrant/storage
     ports:
@@ -43,22 +105,25 @@ services:
       start_period: 10s
     logging: *default-logging
 
-  # Optional bundled LLM runtime. The default deployment expects Ollama on the
-  # Docker host (host.docker.internal); enable this profile for a self-contained
-  # stack and point OLLAMA_BASE_URL at http://ollama:11434.
   ollama:
     image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
-    profiles: ["bundled-ai"]
     restart: unless-stopped
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-5m}"
+      TZ: "${TZ:-UTC}"
     volumes:
       - ollama_models:/root/.ollama
     ports:
-      - "${OLLAMA_PORT:-11434}:11434"
+      # Host port defaults to 11435 to avoid clashing with an Ollama already
+      # running on the host at 11434. Inside the stack the backend always uses
+      # http://ollama:11434.
+      - "${OLLAMA_PORT:-11435}:11434"
     healthcheck:
       test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
       interval: 10s
       timeout: 10s
-      retries: 20
+      retries: 30
       start_period: 20s
     logging: *default-logging
 
@@ -66,19 +131,29 @@ services:
   # shared volume. Re-running is cheap because Ollama skips existing models.
   ollama-models:
     image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
-    profiles: ["bundled-ai"]
     depends_on:
       ollama:
         condition: service_healthy
     environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.1:8b}
-      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
+      OLLAMA_HOST: "http://ollama:11434"
+      OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
+      OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
+      OLLAMA_PULL_RETRIES: "${OLLAMA_PULL_RETRIES:-3}"
+      TZ: "${TZ:-UTC}"
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        ollama pull "$${OLLAMA_CHAT_MODEL}"
-        ollama pull "$${OLLAMA_EMBEDDING_MODEL}"
+        set -eu
+        attempt=1
+        until ollama pull "$${OLLAMA_CHAT_MODEL}" && ollama pull "$${OLLAMA_EMBEDDING_MODEL}"; do
+          if [ "$${attempt}" -ge "$${OLLAMA_PULL_RETRIES}" ]; then
+            echo "Model provisioning failed after $${attempt} attempts" >&2
+            exit 1
+          fi
+          echo "Retrying model download ($${attempt}/$${OLLAMA_PULL_RETRIES})..." >&2
+          attempt=$$((attempt + 1))
+          sleep 5
+        done
     restart: "no"
     logging: *default-logging
 
@@ -93,36 +168,11 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      ENVIRONMENT: ${ENVIRONMENT:-development}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_FORMAT: ${LOG_FORMAT:-json}
-      API_HOST: 0.0.0.0
-      API_PORT: 8000
-      API_ROOT_PATH: ${API_ROOT_PATH:-}
-      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-true}
-      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
-      SERVE_UI: ${SERVE_UI:-true}
-      SETTINGS_OVERRIDES_ENABLED: ${SETTINGS_OVERRIDES_ENABLED:-true}
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:-tsa}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-technical_support}
-      QDRANT_URL: http://qdrant:6333
-      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
-      # Ollama runs outside this stack; override if it is not on the Docker host.
-      # Default: Ollama already running on the Docker host. With the
-      # bundled-ai profile set OLLAMA_BASE_URL=http://ollama:11434 in .env.
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.1:8b}
-      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}
-      STORAGE_ROOT: /app/storage
-      KNOWLEDGE_BASE_ROOT: /app/knowledge-base
+      ollama:
+        condition: service_healthy
+    environment: *backend-environment
     extra_hosts:
+      # Allows pointing OLLAMA_BASE_URL at an Ollama running on the Docker host.
       - "host.docker.internal:host-gateway"
     volumes:
       # Uploaded logs and generated reports live in a named volume: bind mounts
@@ -137,8 +187,52 @@ services:
       - no-new-privileges:true
     logging: *default-logging
 
+  # Initial interface. It talks to the bundled Ollama; wiring it to the agent
+  # API is a pending integration task.
+  open-webui:
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      WEBUI_NAME: "${WEBUI_NAME:-Technical Support AI}"
+      WEBUI_AUTH: "${WEBUI_AUTH:-false}"
+      WEBUI_SECRET_KEY: "${WEBUI_SECRET_KEY:-tsa_local_webui_secret_change_me}"
+      DEFAULT_MODELS: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
+      ENABLE_SIGNUP: "${WEBUI_ENABLE_SIGNUP:-false}"
+      ANONYMIZED_TELEMETRY: "false"
+      DO_NOT_TRACK: "true"
+      # Keep Open WebUI fully local: use the bundled Ollama for RAG embeddings
+      # and block Hugging Face / web lookups.
+      RAG_EMBEDDING_ENGINE: "ollama"
+      RAG_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
+      RAG_OLLAMA_BASE_URL: "http://ollama:11434"
+      ENABLE_WEB_SEARCH: "false"
+      ENABLE_VERSION_UPDATE_CHECK: "false"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      TZ: "${TZ:-UTC}"
+    volumes:
+      - openwebui_data:/app/backend/data
+    ports:
+      - "${OPENWEBUI_PORT:-3000}:8080"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).status == 200 else 1)\"",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging: *default-logging
+
 volumes:
   postgres_data:
   qdrant_data:
   backend_storage:
   ollama_models:
+  openwebui_data:

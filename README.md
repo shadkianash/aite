@@ -17,22 +17,22 @@ Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
 ## 1. Arquitectura
 
 ```
-                         +---------------------------+
-   Open WebUI  --------> |  Backend FastAPI (REST)   |
-   (interfaz inicial)    |  /health, /api/v1/...     |
-                         +------------+--------------+
-                                      |
-        +-----------------------------+-----------------------------+
-        |                             |                             |
-  +-----v------+              +-------v-------+             +-------v------+
-  | PostgreSQL |              |    Qdrant     |             |    Ollama    |
-  | (incidentes|              | (colecciones  |             |  (LLM +      |
-  |  y eventos)|              |  documentales)|             |  embeddings) |
-  +------------+              +---------------+             +--------------+
-        ^                             ^                             ^
-        |                             |                             |
-   Servicios del stack          Servicios del stack          Servicio EXTERNO
-   (docker compose)             (docker compose)             (ya desplegado)
+   Open WebUI  ----------------------+
+   (interfaz inicial)                |
+        |                            | REST
+        | chat / embeddings          v
+        v                  +---------------------------+
+   +----------+            |  Backend FastAPI (REST)   |
+   |  Ollama  | <--------- |  /health, /api/v1/...     |
+   | (stack)  |  LLM + RAG +------------+--------------+
+   +----------+                         |
+              +-------------------------+-------------------------+
+              |                         |                         |
+        +-----v------+          +-------v-------+         +-------v------+
+        | PostgreSQL |          |    Qdrant     |         |   storage    |
+        | (incidentes|          | (colecciones  |         | (uploads,    |
+        |  y eventos)|          |  documentales)|         |  informes)   |
+        +------------+          +---------------+         +--------------+
 ```
 
 Flujo de ingesta y análisis (fases 3-6):
@@ -91,15 +91,17 @@ Decisiones relevantes:
   indiscriminadamente en Qdrant.
 - **Qdrant** almacena únicamente fragmentos documentales aprobados, con
   metadatos y colecciones separadas por tipo de conocimiento.
-- **Ollama** y **Open WebUI** son servicios externos: no se crean instancias
-  duplicadas. Se accede a ellos por configuración (`OLLAMA_BASE_URL`).
+- **Ollama** y **Open WebUI** se incluyen en el stack por defecto. Se puede
+  apuntar `OLLAMA_BASE_URL` a una instancia externa si ya existe una.
+- Open WebUI usa el Ollama incluido para chat y embeddings; la integración con
+  el endpoint del agente sigue pendiente.
 - El backend es independiente de Open WebUI; la interfaz consume la API REST.
 
 ## 2. Estructura del repositorio
 
 ```
 .
-├── docker-compose.yml          # backend + PostgreSQL + Qdrant
+├── docker-compose.yml          # backend + PostgreSQL + Qdrant + Ollama + Open WebUI
 ├── Dockerfile                  # imagen del backend (usuario no root)
 ├── docker/entrypoint.sh        # migraciones + uvicorn
 ├── alembic.ini                 # configuración de migraciones
@@ -171,62 +173,67 @@ muestras reales; no se asume ningún formato propietario.
 
 ## 3. Requisitos
 
-- Docker Engine 24+ y Docker Compose v2.24+ (`env_file.required`).
-- Ollama accesible por red, con los modelos configurados ya descargados:
-  `ollama pull llama3.1:8b` y `ollama pull nomic-embed-text` (o los que se
-  configuren en `OLLAMA_CHAT_MODEL` / `OLLAMA_EMBEDDING_MODEL`). Si no existe
-  un Ollama externo, el perfil `bundled-ai` levanta uno dentro del stack y
-  descarga los modelos automáticamente.
-- 4 GB de RAM libres como mínimo (los modelos de Ollama corren fuera del stack).
+- Docker Engine 24+ y Docker Compose v2.20+.
+- 8 GB de RAM recomendados (el modelo por defecto, `llama3.1:8b`, corre dentro
+  del stack) y ~8 GB de disco para imágenes, modelos y volúmenes.
+- Salida a Internet en el primer arranque para descargar imágenes y modelos.
+  Para un despliegue offline, precargá ambos antes de levantar el stack.
 
-No se requiere Python en el host para el despliegue con Docker.
+No se requiere Python, PostgreSQL, Qdrant ni Ollama en el host: todo corre en
+contenedores.
 
 ## 4. Puesta en marcha con Docker
 
+No hace falta crear `.env`: todos los valores tienen un default en
+`docker-compose.yml`.
+
 ```bash
-cp .env.example .env
-# Editar .env: como mínimo POSTGRES_PASSWORD y OLLAMA_BASE_URL
 docker compose up -d --build
 ```
+
+Servicios:
+
+| Servicio | Función | URL host |
+|---|---|---|
+| `postgres` | base relacional | `localhost:5432` |
+| `qdrant` | base vectorial | `localhost:6333` |
+| `ollama` | runtime de modelos | `localhost:11435` |
+| `ollama-models` | one-shot: descarga chat + embeddings | — |
+| `backend` | API + consola | <http://localhost:8000> |
+| `open-webui` | interfaz inicial | <http://localhost:3000> |
 
 Verificación:
 
 ```bash
-docker compose ps                      # los tres servicios deben estar "healthy"
-curl -s localhost:8000/health | jq     # estado agregado
+docker compose ps                      # backend/postgres/qdrant/ollama/open-webui healthy
+curl -s localhost:8000/health | jq     # estado agregado (ollama incluido)
 curl -s localhost:8000/health/live     # liveness
 ```
 
 Consola web: <http://localhost:8000/ui/> (redirige desde `/`).
 
-### Ollama incluido en el stack (opcional)
-
-El despliegue por defecto usa un Ollama externo. Para un stack autocontenido:
-
-```bash
-# En .env
-COMPOSE_PROFILES=bundled-ai
-OLLAMA_BASE_URL=http://ollama:11434
-
-docker compose up -d --build
-```
-
-Esto agrega dos servicios:
-
-| Servicio | Función |
-|---|---|
-| `ollama` | runtime de modelos, volumen `ollama_models` |
-| `ollama-models` | one-shot: `ollama pull` del modelo de chat y de embeddings |
-
-El puller se puede volver a ejecutar sin costo si los modelos ya existen:
+El primer arranque descarga `llama3.1:8b` (~4.7 GB) y `nomic-embed-text`
+(~274 MB). El backend arranca sin esperar los modelos; `ollama-models` los deja
+disponibles y termina. Se puede repetir sin costo si ya existen:
 
 ```bash
 docker compose run --rm ollama-models
+docker compose logs -f ollama-models
 ```
+
+Para usar un Ollama externo en lugar del incluido:
+
+```bash
+# En .env
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+```
+
+El servicio `ollama` seguirá levantando; podés detenerlo con
+`docker compose stop ollama ollama-models` si no lo querés.
 
 En entornos sin salida a Internet, precargá las imágenes y los modelos
 (`docker save` / `docker load`, o copiá `~/.ollama/models` al volumen) antes de
-levantar el perfil.
+levantar el stack.
 
 Documentación interactiva de la API:
 
@@ -244,7 +251,8 @@ desactivar con `RUN_MIGRATIONS=false`.
 | `postgres_data` | base de datos | persistente |
 | `qdrant_data` | colecciones vectoriales | persistente |
 | `backend_storage` | uploads, procesados, informes | volumen nombrado: los bind mounts fallan si el UID del contenedor no es dueño del directorio |
-| `ollama_models` | modelos de Ollama | solo con el perfil `bundled-ai` |
+| `ollama_models` | modelos de Ollama | siempre; evita re-descargar |
+| `openwebui_data` | datos de Open WebUI | chat, configuración y caché local |
 | `./knowledge-base` | documentación curada | montado **read-only**: el servicio no puede modificar su propia base de conocimiento |
 
 Para copiar un informe generado fuera del contenedor:
@@ -255,36 +263,42 @@ docker compose cp backend:/app/storage/reports/<archivo> ./
 
 ## 5. Ejecución local (sin Docker)
 
-Requiere Python 3.13 y PostgreSQL/Qdrant accesibles.
+Requiere Python 3.13 y PostgreSQL/Qdrant/Ollama accesibles.
 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-cp .env.example .env        # ajustar POSTGRES_HOST, QDRANT_URL, OLLAMA_BASE_URL
+cp .env.example .env
+# Ajustar en .env: POSTGRES_HOST=localhost, QDRANT_URL=http://localhost:6333,
+# OLLAMA_BASE_URL=http://localhost:11434, STORAGE_ROOT=./storage,
+# KNOWLEDGE_BASE_ROOT=./knowledge-base
 .venv/bin/alembic upgrade head
 .venv/bin/uvicorn backend.main:app --reload
 ```
 
 ## 6. Configuración
 
-Toda la configuración se toma de variables de entorno (o de `.env`). Ver
+Toda la configuración se toma de variables de entorno. `docker-compose.yml`
+declara **todas** las variables con sus valores por defecto, y `.env.example`
+las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 `.env.example` para la lista completa y comentada. Variables principales:
 
 | Variable | Default | Descripción |
 |---|---|---|
 | `ENVIRONMENT` | `development` | `development`, `staging`, `production` |
 | `LOG_LEVEL` / `LOG_FORMAT` | `INFO` / `json` | logging estructurado (`json` o `console`) |
-| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | bind de uvicorn |
+| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | bind interno de uvicorn; `API_PORT` también es el puerto host del backend |
 | `API_ROOT_PATH` | vacío | prefijo cuando se publica detrás de un proxy |
 | `API_DOCS_ENABLED` | `true` | expone `/docs` y `/openapi.json` |
 | `API_CORS_ORIGINS` | vacío | lista separada por comas |
 | `SERVE_UI` | `true` | publica la consola estática en `/ui` |
 | `SETTINGS_OVERRIDES_ENABLED` | `true` | aplica al arrancar los overrides guardados en PostgreSQL |
 | `DATABASE_URL` | — | si está definida, tiene prioridad sobre `POSTGRES_*` |
-| `POSTGRES_*` | `localhost:5432/technical_support` | conexión a PostgreSQL |
-| `QDRANT_URL` | `http://localhost:6333` | endpoint de Qdrant |
+| `POSTGRES_*` | `postgres:5432/technical_support` | conexión a PostgreSQL dentro del stack |
+| `POSTGRES_PASSWORD` | `tsa_local_dev_password` | default local; cambiar en `.env` |
+| `QDRANT_URL` | `http://qdrant:6333` | endpoint de Qdrant dentro del stack |
 | `QDRANT_API_KEY` | vacío | opcional |
-| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Ollama externo |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | Ollama incluido; apuntar a `host.docker.internal` para usar uno externo |
 | `OLLAMA_CHAT_MODEL` | `llama3.1:8b` | modelo de chat |
 | `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings |
 | `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación |
@@ -301,10 +315,17 @@ Toda la configuración se toma de variables de entorno (o de `.env`). Ver
 | `ARCHIVE_MAX_UNCOMPRESSED_SIZE_MB` | `500` | protección ZIP bomb (fase 3) |
 | `ARCHIVE_MAX_COMPRESSION_RATIO` | `100` | protección ZIP bomb (fase 3) |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `3` | timeout por probe |
+| `API_PORT` | `8000` | puerto host del backend |
+| `OPENWEBUI_PORT` | `3000` | puerto host de Open WebUI |
+| `OLLAMA_PORT` | `11435` | puerto host de Ollama (11434 dentro del stack) |
+| `OLLAMA_KEEP_ALIVE` | `5m` | tiempo que Ollama mantiene el modelo en memoria |
+| `WEBUI_AUTH` | `false` | autenticación de Open WebUI; solo red interna |
+| `WEBUI_SECRET_KEY` | valor local | cambiar en `.env` |
 
-`POSTGRES_PASSWORD` es obligatorio si no se define `DATABASE_URL`; la aplicación
-falla al arrancar con un mensaje explícito. No se incluyen credenciales en el
-repositorio: `.env` está en `.gitignore`.
+`POSTGRES_PASSWORD` es obligatorio si no se define `DATABASE_URL`; el compose
+incluye un default local para que `docker compose up` funcione sin `.env`. No se
+incluyen credenciales reales en el repositorio: `.env` está en `.gitignore` y
+los defaults deben cambiarse antes de exponer el stack.
 
 ### Configuración en caliente
 
@@ -553,8 +574,9 @@ Cobertura actual:
 | Informes (10 secciones, hechos vs hipótesis) | 4 |
 | Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
 | Integración: PostgreSQL, Qdrant, overrides, incidentes y RAG | 9 |
+| Docker Compose: servicios, defaults y cobertura de variables | 6 |
 
-Resultado de la última ejecución: **154 unitarias + 9 de integración + 8 de
+Resultado de la última ejecución: **160 unitarias + 9 de integración + 8 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
@@ -605,6 +627,16 @@ Implementado:
 - La consola se sirve con CSP estricta (`default-src 'self'`), sin scripts ni
   estilos inline, `X-Frame-Options: DENY` y `nosniff`. Todo el contenido del
   informe se inserta con `textContent`, nunca como HTML.
+- Open WebUI arranca sin autenticación y con embeddings locales (Ollama); no
+  descarga modelos de Hugging Face ni consulta servicios externos.
+
+Advertencia de despliegue:
+
+- `docker compose up` usa credenciales por defecto (`POSTGRES_PASSWORD`,
+  `WEBUI_SECRET_KEY`) para que el stack levante sin configuración. Cambialas en
+  `.env` antes de exponer el stack fuera de una red interna.
+- Los puertos se publican en `0.0.0.0`. Restringí el firewall o cambiá los
+  mapeos si el host no es de confianza.
 
 Pendiente (requisitos del proyecto):
 
@@ -617,10 +649,12 @@ Pendiente (requisitos del proyecto):
 
 | Síntoma | Causa probable / solución |
 |---|---|
-| `/health` con `ollama: unavailable` | Ollama no es alcanzable desde el contenedor. Verificar `OLLAMA_BASE_URL`; en Linux `host.docker.internal` requiere el `extra_hosts` que ya está en el compose. |
-| El backend no arranca y el log muestra `POSTGRES_PASSWORD` | Falta `.env` o la variable. `cp .env.example .env` y definir la contraseña. |
-| `database migrations failed` | PostgreSQL no está listo o las credenciales no coinciden. Revisar `docker compose logs postgres`. |
-| Puerto ocupado | Cambiar `API_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT` en `.env`. |
+| `/health` con `ollama: unavailable` | El servicio incluido no está sano. Revisar `docker compose ps ollama` y `docker compose logs ollama`. Si usás un Ollama externo, verificá `OLLAMA_BASE_URL`; en Linux `host.docker.internal` requiere el `extra_hosts` que ya está en el compose. |
+| `ollama-models` termina con código 1 | No pudo descargar los modelos (sin Internet, nombre inválido o espacio). Ver `docker compose logs ollama-models` y reintentar con `docker compose run --rm ollama-models`. |
+| `database migrations failed` | PostgreSQL no está listo o la contraseña no coincide con el volumen existente. Revisar `docker compose logs postgres`. Si cambiaste `POSTGRES_PASSWORD` sobre un volumen ya inicializado, usá la contraseña original o recreá el volumen. |
+| El backend no arranca y el log muestra `POSTGRES_PASSWORD` | `POSTGRES_PASSWORD` quedó vacío. Sin `.env`, el compose usa `tsa_local_dev_password`; si definís la variable, no la dejes en blanco. |
+| Puerto ocupado | Cambiar `API_PORT`, `OPENWEBUI_PORT`, `OLLAMA_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT`. |
+| Open WebUI no responde en `:3000` | El primer arranque tarda 1-2 minutos. Ver `docker compose ps open-webui` y `docker compose logs open-webui`. |
 | `/health` responde 503 | PostgreSQL o Qdrant caídos; el detalle indica el componente y el error. |
 
 ## 12. Roadmap
@@ -632,7 +666,7 @@ Pendiente (requisitos del proyecto):
 | 3 ✅ | Ingesta: upload múltiple, detección de formato, parsers, normalización, seguridad de archivos |
 | 4 ✅ | Análisis: extracción de eventos, correlación, timeline, inconsistencias, evidencias |
 | 5 ✅ | RAG: ingesta documental con aprobación humana, embeddings, 4 colecciones, retrieval filtrado |
-| 6 ⏳ | Diagnóstico integrado e informes ✅; pendiente integración Open WebUI y endurecimiento (secretos, retención, control de acceso) |
+| 6 ⏳ | Diagnóstico integrado, informes y Open WebUI en el stack ✅; pendiente conectar Open WebUI al agente y endurecimiento (secretos, retención, control de acceso) |
 
 Cada fase se cierra con pruebas ejecutadas, documentación actualizada y
 autorización explícita antes de cambios arquitectónicos mayores.

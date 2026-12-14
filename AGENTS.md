@@ -27,9 +27,13 @@ cybersecurity support platform).
   approved documents into four Qdrant collections and retrieves with
   product/version/approval filters. Ingestion is CLI-only and requires a
   `.meta.json` sidecar.
-- Phase 6 is partially complete: `POST /incidents/{id}/analyze` and Markdown
-  reports exist. Open WebUI integration, secret redaction, retention and access
-  control are still pending.
+- Phase 6 is partially complete: `POST /incidents/{id}/analyze`, Markdown
+  reports and a bundled Open WebUI service exist. Wiring Open WebUI to the agent
+  API, secret redaction, retention and access control are still pending.
+- `docker compose up -d --build` starts the complete stack with no `.env`:
+  PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
+  Open WebUI. Every setting has a default in `docker-compose.yml` and is
+  mirrored in `.env.example`.
 - First specialist is Palo Alto Networks Cortex XDR. Its parser is the
   configurable generic parser until real samples arrive. Never invent log
   formats, event IDs or vendor documentation.
@@ -38,13 +42,14 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 154 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 160 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
 node --check frontend/app.js && node --check frontend/lib/format.mjs
 node --test tests/js/format.test.mjs                 # 8 frontend helper tests
-docker compose up -d --build                        # needs .env (cp .env.example .env)
+docker compose up -d --build                        # no .env required
+docker compose --env-file /dev/null config           # validate defaults without .env
 docker compose exec backend alembic upgrade head
 ```
 
@@ -80,7 +85,12 @@ docker compose exec backend alembic upgrade head
 - Compose mounts storage as the named volume `backend_storage` because the
   container runs as UID 1000 and host bind mounts break permissions.
   `./knowledge-base` is mounted read-only on purpose.
-- Ollama and Open WebUI are external services; never add them to compose.
+- Ollama and Open WebUI are part of the default stack. `OLLAMA_BASE_URL` still
+  allows pointing the backend at an external Ollama; the bundled service keeps
+  running unless stopped explicitly.
+- The backend must not depend on `ollama-models`: model downloads take minutes
+  and the API must be reachable meanwhile. Open WebUI also starts before the
+  models finish; it retries through Ollama.
 - `/health` returns 200 with `degraded` when only Ollama is down; 503 only when
   PostgreSQL or Qdrant is unavailable. `/health/live` never touches dependencies.
 - Health probe errors are caught and sanitized on purpose: the endpoint must not
@@ -104,8 +114,25 @@ docker compose exec backend alembic upgrade head
   The registry drives validation, env/default resolution and the config UI.
 - Restart-only settings are persisted but not applied to the running process;
   `SettingsService.update` reports them in `requires_restart`.
-- The `bundled-ai` Compose profile is opt-in and off by default; the standard
-  deployment still expects an external Ollama on `host.docker.internal`.
+- The old `bundled-ai` profile is gone; Ollama is always part of the stack.
+  Its host port defaults to `11435` to avoid clashing with a host Ollama on
+  `11434`; inside the network it is always `http://ollama:11434`.
+- `POSTGRES_HOST`/`POSTGRES_PORT` are fixed to `postgres:5432` in compose;
+  `.env` values for them only matter for local (non-Docker) runs. `API_PORT` in
+  `.env` is the host port; the container always listens on 8000.
+- Compose ships local defaults for `POSTGRES_PASSWORD` and `WEBUI_SECRET_KEY`.
+  Changing the password over an existing `postgres_data` volume breaks auth;
+  reuse the original value or recreate the volume.
+- Open WebUI runs with `WEBUI_AUTH=false`, Ollama embeddings and Hugging Face
+  offline flags. Do not switch it back to the default sentence-transformers
+  engine: it downloads models from the Internet on first start.
+- `tests/test_docker_compose.py` enforces that compose lists every service,
+  declares every `Settings` field, has no `${VAR:?}` required values and that
+  `.env.example` documents every interpolated variable. Update both files
+  together.
+- The model puller retries `OLLAMA_PULL_RETRIES` times (default 3) and exits
+  non-zero on failure without blocking the API. `docker compose run --rm
+  ollama-models` re-runs it.
 - Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
   at import time if it is missing.
 - `backend/core/files.py` is the only place that validates names, sizes and
