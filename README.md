@@ -1,1 +1,672 @@
-# aite
+# Technical Support AI Agent
+
+Plataforma local de asistencia técnica basada en IA para equipos de soporte de
+soluciones de ciberseguridad. El primer especialista será **Palo Alto Networks
+Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
+
+> **Estado: Fase 2 (agente básico) completada, con consola web.**
+> Fase 1: estructura, configuración, API base, PostgreSQL/Qdrant/Ollama,
+> migraciones y health check.
+> Fase 2: coordinador LangGraph, especialista Cortex XDR, salida estructurada con
+> reparación, endpoint `POST /api/v1/agent/query` y consola web en `/ui`.
+> Parsers, análisis, RAG e informes llegan en las fases 3 a 6
+> (ver [Roadmap](#roadmap)).
+
+---
+
+## 1. Arquitectura
+
+```
+   Open WebUI  ----------------------+
+   (interfaz inicial)                |
+        |                            | REST
+        | chat / embeddings          v
+        v                  +---------------------------+
+   +----------+            |  Backend FastAPI (REST)   |
+   |  Ollama  | <--------- |  /health, /api/v1/...     |
+   | (stack)  |  LLM + RAG +------------+--------------+
+   +----------+                         |
+              +-------------------------+-------------------------+
+              |                         |                         |
+        +-----v------+          +-------v-------+         +-------v------+
+        | PostgreSQL |          |    Qdrant     |         |   storage    |
+        | (incidentes|          | (colecciones  |         | (uploads,    |
+        |  y eventos)|          |  documentales)|         |  informes)   |
+        +------------+          +---------------+         +--------------+
+```
+
+Flujo de ingesta y análisis (fases 3-6):
+
+```
+POST /incidents/{id}/upload
+        |
+   [validación]  extensión, tamaño, encoding, ZIP (traversal, bombas, symlinks)
+        |
+   [detección]   formato + tecnología (marcadores explícitos)
+        |
+   [parser]      LOG/TXT/CSV/JSON/JSONL/XML; ZIP por miembro
+        |
+   [normalización] severidad, timestamp (nunca inventado), componente, event_id
+        |
+   PostgreSQL: incident_events (mensaje original intacto)
+        |
+POST /incidents/{id}/analyze
+        |
+   [extracción] -> [timeline] -> [correlación] -> [RAG] -> [especialista opcional]
+        |
+   incident_analyses (snapshot JSON)  ->  GET /report (Markdown)
+```
+
+Flujo del agente (Fase 2):
+
+```
+POST /api/v1/agent/query
+        |
+   [classify]            reglas por alias + fallback LLM (solo si no hay match)
+        |
+   ¿especialista registrado? --no--> [unsupported] --> respuesta explicativa
+        | si
+   [run_specialist]
+        |
+        +-- prepare (herramientas deterministas: contexto del incidente)
+        +-- generate (Ollama, JSON schema del informe)
+        +-- validate (Pydantic) --inválido--> repair --> validate (1 reintento)
+        |
+   [consolidate]         estado final: completed | insufficient_information
+        |
+   respuesta JSON con informe de 10 secciones
+```
+
+Decisiones relevantes:
+
+- **Ruteo determinista**: el modelo no elige el siguiente nodo ni las
+  herramientas. Las aristas del grafo y las herramientas las define el código.
+- **Sin comunicación libre entre agentes**: el especialista devuelve un informe
+  estructurado y el supervisor lo consolida; no hay chat entre agentes.
+- **Antialucinación**: se descarta toda evidencia cuyo mensaje no aparezca en la
+  consulta o el contexto, y toda referencia documental si no hay documentación
+  indexada (fase 5).
+- **PostgreSQL** es la fuente de verdad de incidentes, archivos, eventos
+  normalizados y snapshots de análisis. Los logs **no** se indexan
+  indiscriminadamente en Qdrant.
+- **Qdrant** almacena únicamente fragmentos documentales aprobados, con
+  metadatos y colecciones separadas por tipo de conocimiento.
+- **Ollama** y **Open WebUI** se incluyen en el stack por defecto. Se puede
+  apuntar `OLLAMA_BASE_URL` a una instancia externa si ya existe una.
+- Open WebUI usa el Ollama incluido para chat y embeddings; la integración con
+  el endpoint del agente sigue pendiente.
+- El backend es independiente de Open WebUI; la interfaz consume la API REST.
+
+## 2. Estructura del repositorio
+
+```
+.
+├── docker-compose.yml          # backend + PostgreSQL + Qdrant + Ollama + Open WebUI
+├── Dockerfile                  # imagen del backend (usuario no root)
+├── docker/entrypoint.sh        # migraciones + uvicorn
+├── alembic.ini                 # configuración de migraciones
+├── .env.example                # plantilla de configuración
+├── requirements.txt            # dependencias de ejecución (pinneadas)
+├── requirements-dev.txt        # dependencias de desarrollo y test
+├── pyproject.toml              # configuración de pytest y ruff
+├── frontend/                   # consola web (estática, sin build)
+│   ├── index.html              # shell de la SPA
+│   ├── styles.css              # sistema visual (tema oscuro tipo dossier)
+│   ├── app.js                  # vistas, fetch, historial local
+│   └── lib/format.mjs          # helpers puros (Markdown, errores, formato)
+├── backend/
+│   ├── main.py                 # factory de la app FastAPI y lifespan
+│   ├── config.py               # Settings (pydantic-settings)
+│   ├── api/
+│   │   ├── health.py           # GET /health, GET /health/live
+│   │   ├── agent.py            # POST /api/v1/agent/query
+│   │   ├── incidents.py        # CRUD de incidentes, análisis y eventos
+│   │   ├── uploads.py          # POST /incidents/{id}/upload
+│   │   ├── reports.py          # GET /incidents/{id}/report
+│   │   └── settings.py         # configuración en caliente
+│   ├── core/
+│   │   ├── db.py               # engine y sesiones async de PostgreSQL
+│   │   ├── health.py           # probes y agregación de estado
+│   │   ├── logging.py          # logging estructurado con request id
+│   │   ├── middleware.py       # correlación de requests y access log
+│   │   └── clients/
+│   │       ├── qdrant.py       # wrapper async de Qdrant
+│   │       └── ollama.py       # cliente async de Ollama
+│   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos
+│   ├── schemas/                # modelos Pydantic (API, ingesta, informe)
+│   ├── migrations/             # Alembic (revisiones 0001-0003)
+│   ├── agents/
+│   │   ├── supervisor.py       # coordinador LangGraph (clasificar, rutear, consolidar)
+│   │   ├── base_agent.py       # grafo base del especialista (prepare/generate/validate/repair)
+│   │   ├── technology.py       # catálogo y detección de tecnología
+│   │   ├── tooling.py          # contrato de herramientas y registro
+│   │   ├── validation.py       # filtros deterministas de evidencia y documentación
+│   │   ├── registry.py         # especialistas disponibles
+│   │   └── specialists/cortex_xdr/
+│   │       ├── agent.py        # especialista Cortex XDR
+│   │       ├── prompts.py      # reglas del especialista
+│   │       └── tools.py        # contexto de incidente (PostgreSQL)
+│   ├── parsers/                # detección, parsers y normalización
+│   │   ├── detector.py         # formato, encoding y tecnología
+│   │   ├── generic.py          # parser de líneas configurable
+│   │   ├── structured.py       # JSON, JSONL, CSV y XML
+│   │   ├── service.py          # orquestación y topes de eventos
+│   │   └── cortex_xdr/         # detector, parser y normalizador del especialista
+│   ├── analysis/               # eventos, correlación, timeline y análisis
+│   ├── knowledge/              # embeddings, ingesta y retrieval RAG
+│   └── reports/                # generación de informes Markdown
+├── knowledge-base/
+│   ├── README.md               # formato de metadatos y flujo de aprobación
+│   └── cortex_xdr/
+│       ├── official/           # documentación oficial del fabricante
+│       ├── internal/           # procedimientos internos
+│       ├── resolved_cases/     # casos resueltos (requieren validación humana)
+│       └── technical_reference/
+├── storage/                    # uploads, procesados e informes (datos de runtime)
+└── tests/                      # pytest: unitarios e integración
+```
+
+Las capas están implementadas: agentes (fase 2), ingesta y parsers (fase 3),
+análisis y correlación (fase 4), RAG (fase 5) e informes (fase 6). El
+especialista Cortex XDR usa un parser genérico configurable hasta contar con
+muestras reales; no se asume ningún formato propietario.
+
+## 3. Requisitos
+
+- Docker Engine 24+ y Docker Compose v2.20+.
+- 8 GB de RAM recomendados (el modelo por defecto, `llama3.1:8b`, corre dentro
+  del stack) y ~8 GB de disco para imágenes, modelos y volúmenes.
+- Salida a Internet en el primer arranque para descargar imágenes y modelos.
+  Para un despliegue offline, precargá ambos antes de levantar el stack.
+
+No se requiere Python, PostgreSQL, Qdrant ni Ollama en el host: todo corre en
+contenedores.
+
+## 4. Puesta en marcha con Docker
+
+No hace falta crear `.env`: todos los valores tienen un default en
+`docker-compose.yml`.
+
+```bash
+docker compose up -d --build
+```
+
+Servicios:
+
+| Servicio | Función | URL host |
+|---|---|---|
+| `postgres` | base relacional | `localhost:5432` |
+| `qdrant` | base vectorial | `localhost:6333` |
+| `ollama` | runtime de modelos | `localhost:11435` |
+| `ollama-models` | one-shot: descarga chat + embeddings | — |
+| `backend` | API + consola | <http://localhost:8000> |
+| `open-webui` | interfaz inicial | <http://localhost:3000> |
+
+Verificación:
+
+```bash
+docker compose ps                      # backend/postgres/qdrant/ollama/open-webui healthy
+curl -s localhost:8000/health | jq     # estado agregado (ollama incluido)
+curl -s localhost:8000/health/live     # liveness
+```
+
+Consola web: <http://localhost:8000/ui/> (redirige desde `/`).
+
+El primer arranque descarga `llama3.1:8b` (~4.7 GB) y `nomic-embed-text`
+(~274 MB). El backend arranca sin esperar los modelos; `ollama-models` los deja
+disponibles y termina. Se puede repetir sin costo si ya existen:
+
+```bash
+docker compose run --rm ollama-models
+docker compose logs -f ollama-models
+```
+
+Para usar un Ollama externo en lugar del incluido:
+
+```bash
+# En .env
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+```
+
+El servicio `ollama` seguirá levantando; podés detenerlo con
+`docker compose stop ollama ollama-models` si no lo querés.
+
+En entornos sin salida a Internet, precargá las imágenes y los modelos
+(`docker save` / `docker load`, o copiá `~/.ollama/models` al volumen) antes de
+levantar el stack.
+
+Documentación interactiva de la API:
+
+- Swagger UI: <http://localhost:8000/docs>
+- OpenAPI JSON: <http://localhost:8000/openapi.json>
+
+El entrypoint ejecuta `alembic upgrade head` antes de arrancar uvicorn y
+reintenta hasta `MIGRATION_MAX_ATTEMPTS` veces (por defecto 15). Se puede
+desactivar con `RUN_MIGRATIONS=false`.
+
+### Volúmenes
+
+| Volumen | Contenido | Notas |
+|---|---|---|
+| `postgres_data` | base de datos | persistente |
+| `qdrant_data` | colecciones vectoriales | persistente |
+| `backend_storage` | uploads, procesados, informes | volumen nombrado: los bind mounts fallan si el UID del contenedor no es dueño del directorio |
+| `ollama_models` | modelos de Ollama | siempre; evita re-descargar |
+| `openwebui_data` | datos de Open WebUI | chat, configuración y caché local |
+| `./knowledge-base` | documentación curada | montado **read-only**: el servicio no puede modificar su propia base de conocimiento |
+
+Para copiar un informe generado fuera del contenedor:
+
+```bash
+docker compose cp backend:/app/storage/reports/<archivo> ./
+```
+
+## 5. Ejecución local (sin Docker)
+
+Requiere Python 3.13 y PostgreSQL/Qdrant/Ollama accesibles.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+cp .env.example .env
+# Ajustar en .env: POSTGRES_HOST=localhost, QDRANT_URL=http://localhost:6333,
+# OLLAMA_BASE_URL=http://localhost:11434, STORAGE_ROOT=./storage,
+# KNOWLEDGE_BASE_ROOT=./knowledge-base
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn backend.main:app --reload
+```
+
+## 6. Configuración
+
+Toda la configuración se toma de variables de entorno. `docker-compose.yml`
+declara **todas** las variables con sus valores por defecto, y `.env.example`
+las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
+`.env.example` para la lista completa y comentada. Variables principales:
+
+| Variable | Default | Descripción |
+|---|---|---|
+| `ENVIRONMENT` | `development` | `development`, `staging`, `production` |
+| `LOG_LEVEL` / `LOG_FORMAT` | `INFO` / `json` | logging estructurado (`json` o `console`) |
+| `API_HOST` / `API_PORT` | `0.0.0.0` / `8000` | bind interno de uvicorn; `API_PORT` también es el puerto host del backend |
+| `API_ROOT_PATH` | vacío | prefijo cuando se publica detrás de un proxy |
+| `API_DOCS_ENABLED` | `true` | expone `/docs` y `/openapi.json` |
+| `API_CORS_ORIGINS` | vacío | lista separada por comas |
+| `SERVE_UI` | `true` | publica la consola estática en `/ui` |
+| `SETTINGS_OVERRIDES_ENABLED` | `true` | aplica al arrancar los overrides guardados en PostgreSQL |
+| `DATABASE_URL` | — | si está definida, tiene prioridad sobre `POSTGRES_*` |
+| `POSTGRES_*` | `postgres:5432/technical_support` | conexión a PostgreSQL dentro del stack |
+| `POSTGRES_PASSWORD` | `tsa_local_dev_password` | default local; cambiar en `.env` |
+| `QDRANT_URL` | `http://qdrant:6333` | endpoint de Qdrant dentro del stack |
+| `QDRANT_API_KEY` | vacío | opcional |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | Ollama incluido; apuntar a `host.docker.internal` para usar uno externo |
+| `OLLAMA_CHAT_MODEL` | `llama3.1:8b` | modelo de chat |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings |
+| `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación |
+| `OLLAMA_NUM_CTX` | `8192` | ventana de contexto enviada a Ollama |
+| `AGENT_LLM_CLASSIFICATION_FALLBACK` | `true` | usar el LLM si las reglas no identifican la tecnología |
+| `AGENT_MAX_QUERY_CHARS` | `8000` | longitud máxima de consulta |
+| `AGENT_MAX_CONTEXT_CHARS` | `12000` | recorte del contexto enviado al modelo |
+| `AGENT_MAX_HISTORY_TURNS` | `10` | turnos de historial aceptados |
+| `STORAGE_ROOT` | `/app/storage` en Docker | raíz de archivos |
+| `KNOWLEDGE_BASE_ROOT` | `/app/knowledge-base` en Docker | raíz documental |
+| `UPLOAD_MAX_FILE_SIZE_MB` | `50` | límite por archivo (fase 3) |
+| `UPLOAD_MAX_FILES_PER_REQUEST` | `10` | límite de archivos por request (fase 3) |
+| `UPLOAD_MAX_TOTAL_SIZE_MB` | `200` | límite total por request (fase 3) |
+| `ARCHIVE_MAX_UNCOMPRESSED_SIZE_MB` | `500` | protección ZIP bomb (fase 3) |
+| `ARCHIVE_MAX_COMPRESSION_RATIO` | `100` | protección ZIP bomb (fase 3) |
+| `HEALTH_CHECK_TIMEOUT_SECONDS` | `3` | timeout por probe |
+| `API_PORT` | `8000` | puerto host del backend |
+| `OPENWEBUI_PORT` | `3000` | puerto host de Open WebUI |
+| `OLLAMA_PORT` | `11435` | puerto host de Ollama (11434 dentro del stack) |
+| `OLLAMA_KEEP_ALIVE` | `5m` | tiempo que Ollama mantiene el modelo en memoria |
+| `WEBUI_AUTH` | `false` | autenticación de Open WebUI; solo red interna |
+| `WEBUI_SECRET_KEY` | valor local | cambiar en `.env` |
+
+`POSTGRES_PASSWORD` es obligatorio si no se define `DATABASE_URL`; el compose
+incluye un default local para que `docker compose up` funcione sin `.env`. No se
+incluyen credenciales reales en el repositorio: `.env` está en `.gitignore` y
+los defaults deben cambiarse antes de exponer el stack.
+
+### Configuración en caliente
+
+La vista **Configuración** de la consola (`GET /api/v1/settings`) lista todos los
+parámetros agrupados por componente, con su origen (`env`, `default` u
+`override`), si admiten cambio en caliente y si requieren reinicio. Los valores
+editables se guardan en la tabla `app_settings` (PostgreSQL) y se aplican:
+
+- **En caliente**: modelos de Ollama, temperatura, ventana de contexto, límites
+  del agente, límites de carga.
+- **Al reiniciar**: `OLLAMA_TIMEOUT_SECONDS`, `LOG_LEVEL`, `LOG_FORMAT`. El valor
+  queda persistido y el backend lo toma en el próximo arranque.
+
+Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`) nunca se
+devuelven: la API solo informa `configured: true/false`. Los parámetros de
+conexión (host, puerto, URL de servicios) son de solo lectura desde la consola:
+se cambian en `.env` y se reinicia el stack.
+
+## 7. API
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/health` | readiness: PostgreSQL, Qdrant y Ollama |
+| GET | `/health/live` | liveness: solo proceso vivo |
+| POST | `/api/v1/agent/query` | coordinador: clasifica y devuelve un diagnóstico estructurado |
+| POST | `/api/v1/incidents` | crea un incidente asociado a un cliente |
+| GET | `/api/v1/incidents` | lista incidentes (filtros por cliente y estado) |
+| GET | `/api/v1/incidents/{id}` | detalle con archivos y contadores |
+| POST | `/api/v1/incidents/{id}/upload` | carga múltiple y normaliza eventos |
+| GET | `/api/v1/incidents/{id}/events` | eventos normalizados (filtro por severidad) |
+| POST | `/api/v1/incidents/{id}/analyze` | análisis determinista + RAG + especialista opcional |
+| GET | `/api/v1/incidents/{id}/analysis` | último snapshot de análisis |
+| GET | `/api/v1/incidents/{id}/report` | informe Markdown descargable |
+| GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
+| PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
+| DELETE | `/api/v1/settings/{key}` | elimina el override y vuelve al entorno/default |
+| GET | `/docs` | Swagger UI |
+| GET | `/openapi.json` | especificación OpenAPI |
+
+Todos los endpoints están documentados en Swagger UI (`/docs`). Los errores de
+validación devuelven 413/415/422 con un mensaje explícito y sin detalles internos.
+
+### Consola web
+
+`GET /ui/` sirve una SPA estática incluida en la imagen (sin build ni CDN):
+
+| Vista | Función |
+|---|---|
+| Consulta | envía la consulta al coordinador y renderiza el informe en 10 secciones |
+| Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
+| Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
+| Configuración | parámetros por componente, edición en caliente, reset y estado de PostgreSQL/Qdrant/Ollama |
+
+Detalles funcionales:
+
+- Separación visual de hechos, hipótesis (con probabilidad) e información
+  faltante; la evidencia se muestra como `archivo:línea` con el mensaje original.
+- Pestaña JSON con el payload completo; descarga del informe en Markdown o JSON
+  generada en el navegador.
+- Estados de error explícitos (503 sin Ollama, 502 respuesta inválida, 422 de
+  validación) y botón de reintento; la consulta se puede cancelar.
+- El historial vive solo en el navegador: no hay almacenamiento del lado del
+  servidor ni envío a terceros.
+- La vista Configuración muestra las dependencias (PostgreSQL, Qdrant, Ollama)
+  con su estado de health y los parámetros de cada componente; guarda solo los
+  campos modificados y avisa si alguno requiere reinicio.
+- **Sin autenticación**: pensada para una red interna de confianza. El backend
+  sigue siendo independiente de la interfaz y expone la misma API REST.
+
+### Agente coordinador
+
+```bash
+curl -s -X POST localhost:8000/api/v1/agent/query \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "Cortex XDR: el agente muestra Agent disconnected desde las 10:00"}' | jq
+```
+
+Respuesta (resumida):
+
+```json
+{
+  "conversation_id": "7f3c1d9a0b6e4a0d8c2f5b1e9a4d3c77",
+  "status": "completed",
+  "technology": "cortex_xdr",
+  "technology_label": "Palo Alto Networks Cortex XDR",
+  "specialist": "cortex_xdr",
+  "message": "El agente Cortex XDR no reporta al servidor.",
+  "report": {
+    "summary": "El agente Cortex XDR no reporta al servidor.",
+    "evidence": [{"message": "Agent disconnected", "file": "agent.log", "line": 12}],
+    "hypotheses": [{"statement": "...", "probability": "media", "reasoning": "...", "validation": "..."}],
+    "facts": [],
+    "not_available": ["Versión del agente"]
+  },
+  "warnings": [],
+  "meta": {"model": "llama3.1:8b", "latency_ms": 4210.5, "classification_source": "rules"}
+}
+```
+
+Estados posibles:
+
+| Estado | Significado |
+|---|---|
+| `completed` | informe válido con evidencia suficiente |
+| `insufficient_information` | informe válido pero sin evidencia y con datos faltantes explícitos |
+| `unsupported` | producto detectado sin especialista, o tecnología no identificada |
+| `failed` | el modelo no produjo JSON válido tras el reintento de reparación |
+
+Errores de infraestructura: **503** si Ollama no responde, **502** si responde
+con un error HTTP. Los detalles internos quedan solo en el log.
+
+El informe siempre separa hechos, hipótesis e información no disponible. El
+especialista no ejecuta acciones ni propone remediaciones automáticas.
+
+### Ingesta, análisis e informes
+
+```bash
+BASE=http://localhost:12000
+
+# 1. Crear incidente (aislado por cliente)
+IID=$(curl -sS -X POST $BASE/api/v1/incidents \
+  -H 'Content-Type: application/json' \
+  -d '{"client_name":"cliente-a","title":"Cortex XDR: agente desconectado"}' \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+
+# 2. Cargar uno o varios archivos (LOG/TXT/CSV/JSON/JSONL/XML/ZIP)
+curl -sS -X POST $BASE/api/v1/incidents/$IID/upload \
+  -F "files=@tests/fixtures/cortex_xdr_synthetic.log;type=text/plain"
+
+# 3. Analizar (determinista; include_agent=true requiere Ollama)
+curl -sS -X POST $BASE/api/v1/incidents/$IID/analyze \
+  -H 'Content-Type: application/json' \
+  -d '{"include_agent": false, "version": "1.0"}'
+
+# 4. Descargar el informe
+curl -sS $BASE/api/v1/incidents/$IID/report -o informe.md
+```
+
+El análisis siempre ejecuta extracción, cronología y correlación. La búsqueda
+documental y el especialista son opcionales: si Ollama o Qdrant no están
+disponibles, el análisis se completa igual y lo informa en `warnings` y
+`not_available`.
+
+Indexación documental (solo documentos `approved`):
+
+```bash
+docker compose exec backend python -m backend.knowledge.ingestion --dry-run
+docker compose exec backend python -m backend.knowledge.ingestion
+```
+
+Ver `knowledge-base/README.md` para el formato de metadatos.
+
+### Semántica del health check
+
+Cada componente devuelve `ok`, `degraded` o `unavailable`, con latencia y detalle:
+
+```json
+{
+  "status": "degraded",
+  "service": "Technical Support AI Agent",
+  "version": "0.1.0",
+  "environment": "development",
+  "uptime_seconds": 20.9,
+  "checked_at": "2026-12-11T18:01:35.764237Z",
+  "components": [
+    {"name": "postgres", "status": "ok", "critical": true, "latency_ms": 27.47,
+     "detail": "PostgreSQL 16.16"},
+    {"name": "qdrant", "status": "ok", "critical": true, "latency_ms": 26.31,
+     "detail": "0 collection(s)"},
+    {"name": "ollama", "status": "unavailable", "critical": false, "latency_ms": 7.42,
+     "detail": "ConnectError: All connection attempts failed"}
+  ]
+}
+```
+
+- HTTP **200** si todos los componentes críticos están `ok` (aunque Ollama esté
+  caído: el estado global es `degraded`).
+- HTTP **503** si un componente crítico (PostgreSQL o Qdrant) está
+  `unavailable`.
+- `GET /health/live` responde 200 siempre que el proceso esté vivo; es el
+  healthcheck del contenedor.
+
+Los probes corren en paralelo, con timeout individual; un fallo se registra en el
+log con su detalle y se refleja en la respuesta sin exponer credenciales.
+
+## 8. Base de datos y migraciones
+
+Esquema inicial (revisión `0001`):
+
+- `clients`: separación de incidentes por cliente.
+- `incidents`: incidente asociado a un cliente, con estado
+  (`open`, `analyzing`, `analyzed`, `closed`).
+- `incident_files`: archivos cargados, con nombre original, ruta de
+  almacenamiento, tamaño, SHA-256 y content type.
+
+Revisión `0002`: `app_settings` guarda los overrides de configuración (una fila
+por clave, valor JSON, `updated_at`). Sin filas, todo se resuelve por entorno y
+defaults.
+
+Revisión `0003`:
+
+- `incident_events`: eventos normalizados con archivo de origen, línea,
+  timestamp original y normalizado, componente, severidad, mensaje original y
+  `event_id`. Índices por incidente+timestamp y incidente+severidad.
+- `incident_analyses`: snapshots JSON del análisis.
+- `incident_files`: metadatos de procesamiento (formato, encoding, tecnología,
+  cantidad de eventos, estado y error).
+
+```bash
+docker compose exec backend alembic current
+docker compose exec backend alembic upgrade head
+docker compose exec backend alembic revision --autogenerate -m "descripcion"
+```
+
+## 9. Pruebas
+
+```bash
+# Suite rápida (sin servicios externos)
+.venv/bin/python -m pytest -m "not integration"
+
+# Suite de integración (PostgreSQL y Qdrant reales)
+TEST_DATABASE_URL="postgresql+psycopg://tsa:password@localhost:5432/technical_support" \
+TEST_QDRANT_URL="http://localhost:6333" \
+.venv/bin/python -m pytest -m integration
+```
+
+Cobertura actual:
+
+| Área | Pruebas |
+|---|---|
+| Configuración y validación | 11 |
+| Agregación de health y timeouts | 8 |
+| Contrato HTTP de `/health` y `/health/live` (incluye 503 real con servicios caídos) | 8 |
+| Cliente Ollama contra servidor HTTP local real | 5 |
+| Detección de tecnología (reglas, límites de palabra, fallback LLM) | 8 |
+| Validación anti-alucinación (evidencia, documentación, hechos) | 4 |
+| Especialista Cortex XDR (esquema, reparación, evidencia, prompt) | 8 |
+| Supervisor (ruteo, no soportado, consolidación, fallas) | 7 |
+| Contrato HTTP de `/api/v1/agent/query` | 8 |
+| Configuración en caliente (registro, validación, overrides, API) | 25 |
+| Detección de formato, parsers y normalización | 17 |
+| Seguridad de carga (nombres, tamaños, ZIP bomb, traversal, symlinks) | 14 |
+| Correlación, timeline e inconsistencias | 9 |
+| Ensamblado del análisis determinista | 4 |
+| Ingesta documental (chunking, metadatos, aprobación) | 6 |
+| Informes (10 secciones, hechos vs hipótesis) | 4 |
+| Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
+| Integración: PostgreSQL, Qdrant, overrides, incidentes y RAG | 9 |
+| Docker Compose: servicios, defaults y cobertura de variables | 6 |
+
+Resultado de la última ejecución: **160 unitarias + 9 de integración + 8 de
+JavaScript, todas aprobadas**.
+
+La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
+traversal, se puede deshabilitar con `SERVE_UI=false` y un test verifica que cada
+`id` usado por `app.js` exista en el HTML (evita que el cableado se desincronice).
+
+```bash
+# Helpers del frontend (Node 20+, sin dependencias)
+node --test tests/js/format.test.mjs
+```
+
+El servidor Ollama de las pruebas es un HTTP local real con respuestas
+guionadas: ejercita el cliente, el parseo del esquema, la reparación y los
+códigos de error sin depender de un modelo.
+
+Criterio: que el LLM genere una respuesta coherente no valida un diagnóstico.
+Las pruebas verifican contratos, estados y evidencias, no texto generado.
+
+## 10. Seguridad
+
+Implementado:
+
+- Contenedor sin privilegios (UID 1000, `no-new-privileges`), sin montajes de
+  escritura sobre la base de conocimiento.
+- Credenciales solo por variables de entorno; `.env` fuera de git.
+- Validación estricta de configuración al arrancar (falla rápido).
+- Logging estructurado con `X-Request-ID` saneado (evita inyección de líneas).
+- Errores 500 genéricos: no se exponen trazas ni detalles internos al cliente.
+- Límites de subida por archivo, por request y por archivo descomprimido.
+- Validación de archivos: extensión allow-list (LOG, TXT, CSV, JSON, JSONL, XML,
+  ZIP), nombre saneado, streaming con corte al exceder el límite y borrado del
+  archivo parcial.
+- Protección ZIP: rechazo de rutas absolutas o con `..`, enlaces simbólicos,
+  entradas cifradas, ZIP anidados, duplicados, entradas vacías y bombas por
+  ratio o tamaño descomprimido.
+- Logs tratados como datos: el parser nunca interpreta instrucciones del
+  contenido, conserva el mensaje original y no inventa identificadores.
+- Detección de secretos: pendiente de redacción automática; los informes no
+  reproducen credenciales conocidas porque solo muestran mensajes de log.
+- Consultas tratadas como datos: el prompt del especialista ordena ignorar
+  instrucciones embebidas en la consulta o en los logs (fase 2).
+- Evidencia no verificable descartada antes de responder; referencias
+  documentales descartadas si no hay documentación indexada (fase 2).
+- El especialista valida que el incidente pertenezca al cliente indicado; no se
+  revela la existencia de incidentes de otros clientes (fase 2).
+- Sin herramientas de ejecución: el modelo no puede correr comandos ni tocar
+  sistemas productivos.
+- La consola se sirve con CSP estricta (`default-src 'self'`), sin scripts ni
+  estilos inline, `X-Frame-Options: DENY` y `nosniff`. Todo el contenido del
+  informe se inserta con `textContent`, nunca como HTML.
+- Open WebUI arranca sin autenticación y con embeddings locales (Ollama); no
+  descarga modelos de Hugging Face ni consulta servicios externos.
+
+Advertencia de despliegue:
+
+- `docker compose up` usa credenciales por defecto (`POSTGRES_PASSWORD`,
+  `WEBUI_SECRET_KEY`) para que el stack levante sin configuración. Cambialas en
+  `.env` antes de exponer el stack fuera de una red interna.
+- Los puertos se publican en `0.0.0.0`. Restringí el firewall o cambiá los
+  mapeos si el host no es de confianza.
+
+Pendiente (requisitos del proyecto):
+
+- Detección y redacción de secretos embebidos en logs.
+- Control de acceso, retención configurable y borrado controlado.
+- Endurecimiento del pipeline documental (antivirus, firma de documentos).
+- Sin acciones de remediación automáticas ni ejecución de comandos.
+
+## 11. Troubleshooting
+
+| Síntoma | Causa probable / solución |
+|---|---|
+| `/health` con `ollama: unavailable` | El servicio incluido no está sano. Revisar `docker compose ps ollama` y `docker compose logs ollama`. Si usás un Ollama externo, verificá `OLLAMA_BASE_URL`; en Linux `host.docker.internal` requiere el `extra_hosts` que ya está en el compose. |
+| `ollama-models` termina con código 1 | No pudo descargar los modelos (sin Internet, nombre inválido o espacio). Ver `docker compose logs ollama-models` y reintentar con `docker compose run --rm ollama-models`. |
+| `database migrations failed` | PostgreSQL no está listo o la contraseña no coincide con el volumen existente. Revisar `docker compose logs postgres`. Si cambiaste `POSTGRES_PASSWORD` sobre un volumen ya inicializado, usá la contraseña original o recreá el volumen. |
+| El backend no arranca y el log muestra `POSTGRES_PASSWORD` | `POSTGRES_PASSWORD` quedó vacío. Sin `.env`, el compose usa `tsa_local_dev_password`; si definís la variable, no la dejes en blanco. |
+| Puerto ocupado | Cambiar `API_PORT`, `OPENWEBUI_PORT`, `OLLAMA_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT`. |
+| Open WebUI no responde en `:3000` | El primer arranque tarda 1-2 minutos. Ver `docker compose ps open-webui` y `docker compose logs open-webui`. |
+| `/health` responde 503 | PostgreSQL o Qdrant caídos; el detalle indica el componente y el error. |
+
+## 12. Roadmap
+
+| Fase | Alcance |
+|---|---|
+| 1 ✅ | Scaffolding, configuración, Docker, health check, migraciones, tests |
+| 2 ✅ | LangGraph: supervisor, especialista Cortex XDR, prompts, herramienta de incidente, endpoint `/api/v1/agent/query` y consola web |
+| 3 ✅ | Ingesta: upload múltiple, detección de formato, parsers, normalización, seguridad de archivos |
+| 4 ✅ | Análisis: extracción de eventos, correlación, timeline, inconsistencias, evidencias |
+| 5 ✅ | RAG: ingesta documental con aprobación humana, embeddings, 4 colecciones, retrieval filtrado |
+| 6 ⏳ | Diagnóstico integrado, informes y Open WebUI en el stack ✅; pendiente conectar Open WebUI al agente y endurecimiento (secretos, retención, control de acceso) |
+
+Cada fase se cierra con pruebas ejecutadas, documentación actualizada y
+autorización explícita antes de cambios arquitectónicos mayores.

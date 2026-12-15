@@ -1,0 +1,6 @@
+# SINTÉTICO: ejemplo inventado para pruebas, NO es un formato oficial de Cortex XDR.
+2024-05-01T10:00:00Z INFO component=agent Cortex XDR agent started
+2024-05-01T10:00:05Z ERROR component=agent Cortex XDR agent disconnected event_id=EV-SYNTH-1
+2024-05-01T10:00:06Z WARNING component=upload Cortex XDR upload queue delayed
+2024-05-01T10:00:20Z ERROR component=agent Cortex XDR agent disconnected event_id=EV-SYNTH-1
+2024-05-01T10:00:21Z INFO component=agent Cortex XDR agent reconnected

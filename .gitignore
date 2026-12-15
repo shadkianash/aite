@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data
+storage/uploads/*
+storage/processed/*
+storage/reports/*
+!storage/uploads/.gitkeep
+!storage/processed/.gitkeep
+!storage/reports/.gitkeep
+
+# Knowledge base content is managed outside version control
+knowledge-base/**/official/*
+knowledge-base/**/internal/*
+knowledge-base/**/resolved_cases/*
+!knowledge-base/**/.gitkeep
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
