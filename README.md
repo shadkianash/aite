@@ -698,10 +698,10 @@ Cobertura actual:
 | Informes (10 secciones, hechos vs hipótesis) | 4 |
 | Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
 | Chat de incidente, contexto completo, adaptador OpenAI y wizard | 8 |
-| Integración: PostgreSQL, Qdrant, overrides, incidentes, chat, ZIP y agentes | 12 |
+| Integración: PostgreSQL, Qdrant, overrides, incidentes, chat, ZIP y agentes | 13 |
 | Docker Compose: servicios, defaults y cobertura de variables | 7 |
 
-Resultado de la última ejecución: **175 unitarias + 12 de integración + 9 de
+Resultado de la última ejecución: **175 unitarias + 13 de integración + 9 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path

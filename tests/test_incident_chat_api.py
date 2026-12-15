@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import os
 import uuid
 import zipfile
@@ -14,6 +15,7 @@ from sqlalchemy import text
 
 from backend.core.db import Database
 from backend.main import create_app
+from tests.support import make_report
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = [
@@ -169,6 +171,54 @@ def test_zip_member_content_is_read_safely(make_settings, tmp_path, fake_ollama)
             highlighted = [item for item in content.json()["lines"] if item["highlighted"]]
             assert len(highlighted) == 1
             assert "disconnected" in highlighted[0]["text"]
+    finally:
+        if incident_id:
+            _cleanup(incident_id, client_name)
+
+
+def test_chat_reuses_the_specialist_that_produced_the_analysis(
+    make_settings, tmp_path, fake_ollama
+):
+    client_name = f"cliente-{uuid.uuid4()}"
+    app = create_app(_settings(make_settings, tmp_path, fake_ollama))
+    incident_id = None
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/v1/incidents",
+                json={"client_name": client_name, "title": "Cortex XDR specialist chat"},
+            )
+            incident_id = created.json()["id"]
+            upload = client.post(
+                f"/api/v1/incidents/{incident_id}/upload",
+                files=[("files", ("agent.log", SYNTHETIC_LOG.encode(), "text/plain"))],
+            )
+            assert upload.status_code == 201, upload.text
+
+            report = make_report(
+                evidence=[
+                    {
+                        "message": "Cortex XDR agent disconnected",
+                        "file": "agent.log",
+                        "line": 2,
+                    }
+                ],
+                additional_information_needed=[],
+            )
+            fake_ollama.queue_chat(json.dumps(report.model_dump(mode="json")))
+            analyzed = client.post(
+                f"/api/v1/incidents/{incident_id}/analyze", json={"include_agent": True}
+            )
+            assert analyzed.status_code == 200, analyzed.text
+            assert analyzed.json()["diagnosis"]["specialist"] == "cortex_xdr"
+
+            fake_ollama.queue_chat("La evidencia está en agent.log:2.")
+            chat = client.post(
+                f"/api/v1/incidents/{incident_id}/chat",
+                json={"message": "¿Qué pasó?"},
+            )
+            assert chat.status_code == 200, chat.text
+            assert chat.json()["meta"]["specialist"] == "cortex_xdr"
     finally:
         if incident_id:
             _cleanup(incident_id, client_name)

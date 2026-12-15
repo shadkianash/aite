@@ -16,7 +16,7 @@ from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableEr
 from backend.core.db import get_session
 from backend.models.chat import IncidentChatMessage
 from backend.models.client import Client
-from backend.models.event import IncidentEvent
+from backend.models.event import IncidentAnalysis, IncidentEvent
 from backend.models.incident import Incident
 from backend.schemas.incident import (
     IncidentChatHistory,
@@ -44,6 +44,22 @@ async def _load(session: AsyncSession, incident_id: uuid.UUID) -> tuple[Incident
             status_code=status.HTTP_404_NOT_FOUND, detail="Incidente no encontrado."
         )
     return row[0], row[1]
+
+
+async def _analysis_specialist(
+    session: AsyncSession, incident_id: uuid.UUID, available: set[str]
+) -> str | None:
+    snapshot = await session.scalar(
+        select(IncidentAnalysis)
+        .where(IncidentAnalysis.incident_id == incident_id)
+        .order_by(IncidentAnalysis.created_at.desc())
+        .limit(1)
+    )
+    if snapshot is None or not isinstance(snapshot.payload, dict):
+        return None
+    diagnosis = snapshot.payload.get("diagnosis")
+    specialist = diagnosis.get("specialist") if isinstance(diagnosis, dict) else None
+    return specialist if isinstance(specialist, str) and specialist in available else None
 
 
 async def _messages(
@@ -129,7 +145,11 @@ async def post_chat(
         ).all()
         if value and value != "generic"
     }
-    technology_hint = technologies.pop() if len(technologies) == 1 else None
+    technology_hint = await _analysis_specialist(
+        session, incident.id, set(request.app.state.specialists)
+    )
+    if technology_hint is None and len(technologies) == 1:
+        technology_hint = technologies.pop()
 
     try:
         outcome = await request.app.state.supervisor.handle(

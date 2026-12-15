@@ -62,7 +62,7 @@ cybersecurity support platform).
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -m "not integration"     # 175 tests, no services
-.venv/bin/python -m pytest                         # 187 tests with services
+.venv/bin/python -m pytest                         # 188 tests with services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
@@ -204,6 +204,9 @@ docker compose exec backend alembic upgrade head
 - Chat context is deterministic: stats and file summaries cover every event;
   only the transcript is bounded by `AGENT_MAX_CONTEXT_CHARS`. Never claim the
   LLM saw events that were truncated.
+- The latest analysis stores `diagnosis.specialist`; incident chat reuses it
+  when that specialist still exists, so the conversation stays with the agent
+  that produced the diagnosis. Falls back to the detected log technology.
 - Custom agent profiles are loaded at startup and rebuilt after create/delete.
   A DB failure during startup is tolerated (the API still starts); migrations
   must run before the feature is usable.
