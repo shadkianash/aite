@@ -51,3 +51,25 @@ class SettingsUpdateResult(BaseModel):
     applied: list[str]
     requires_restart: list[str]
     snapshot: SettingsSnapshot
+
+
+class OllamaConnectionTestRequest(BaseModel):
+    base_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="URL a probar. Si se omite, se usa la configuración efectiva.",
+    )
+
+
+class OllamaModelInfo(BaseModel):
+    name: str
+    size_bytes: int | None = None
+    modified_at: str | None = None
+
+
+class OllamaConnectionTestResult(BaseModel):
+    ok: bool
+    base_url: str
+    latency_ms: float
+    models: list[OllamaModelInfo] = Field(default_factory=list)
+    detail: str

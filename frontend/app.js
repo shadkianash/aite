@@ -889,8 +889,117 @@ function isDirty(item, control) {
   return String(value) !== String(item.value ?? "");
 }
 
+function renderOllamaModels(models, status, container) {
+  const current =
+    els.settingsGroups.querySelector('[data-key="ollama_chat_model"]')?.value ?? "";
+  const names = models.map((model) => model.name);
+  const select = el("select", {
+    class: "setting-input ollama-model-select",
+    "aria-label": "Modelo de chat disponible en Ollama",
+  });
+  select.append(el("option", { value: "", text: "Elegir modelo…" }));
+  for (const name of names) {
+    select.append(el("option", { value: name, text: name, selected: name === current }));
+  }
+  select.value = names.includes(current) ? current : "";
+  select.addEventListener("change", () => {
+    if (!select.value) return;
+    const chatModel = els.settingsGroups.querySelector('[data-key="ollama_chat_model"]');
+    if (!chatModel) return;
+    chatModel.value = select.value;
+    chatModel.dispatchEvent(new Event("input", { bubbles: true }));
+    chatModel.dispatchEvent(new Event("change", { bubbles: true }));
+    status.textContent = `Modelo ${select.value} seleccionado. Guardá los cambios para persistirlo.`;
+    status.dataset.tone = "warn";
+  });
+  container.replaceChildren(
+    el("div", { class: "ollama-models" }, [
+      el("span", { class: "ollama-model-label", text: "Modelo de chat" }),
+      select,
+    ]),
+    el("p", {
+      class: "ollama-model-hint",
+      text: "La selección actualiza OLLAMA_CHAT_MODEL; usá Guardar para persistirla.",
+    })
+  );
+}
+
+async function testOllamaConnection(input, button, status, container, panel) {
+  const url = input.value.trim();
+  panel.hidden = false;
+  container.replaceChildren();
+  delete status.dataset.tone;
+  if (!url) {
+    status.textContent = "Ingresá una URL antes de probar.";
+    status.dataset.tone = "bad";
+    return;
+  }
+  button.disabled = true;
+  status.textContent = "Probando conexión…";
+  try {
+    const response = await fetch("/api/v1/settings/ollama/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_url: url }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (input.value.trim() !== url) return;
+    if (!response.ok) {
+      status.textContent = parseApiError(payload, response.status);
+      status.dataset.tone = "bad";
+      return;
+    }
+    if (!payload?.ok) {
+      status.textContent = payload?.detail || "No se pudo conectar con Ollama.";
+      status.dataset.tone = "bad";
+      return;
+    }
+    status.textContent = `${payload.detail} (${payload.latency_ms} ms)`;
+    status.dataset.tone = "ok";
+    const models = Array.isArray(payload.models) ? payload.models : [];
+    if (models.length) {
+      renderOllamaModels(models, status, container);
+    } else {
+      container.replaceChildren(
+        el("p", {
+          class: "ollama-model-hint",
+          text: "Descargá un modelo con ollama pull y volvé a probar.",
+        })
+      );
+    }
+  } catch {
+    if (input.value.trim() !== url) return;
+    status.textContent = "No se pudo contactar al backend.";
+    status.dataset.tone = "bad";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function ollamaConnectionControls(input) {
+  const status = el("p", { class: "ollama-status", role: "status", "aria-live": "polite" });
+  const container = el("div", { class: "ollama-models-wrap" });
+  const panel = el("div", { class: "ollama-connection", hidden: true }, [status, container]);
+  const button = el(
+    "button",
+    { class: "btn btn-ghost btn-small", type: "button" },
+    "Probar conexión"
+  );
+  button.addEventListener("click", () =>
+    testOllamaConnection(input, button, status, container, panel)
+  );
+  input.addEventListener("input", () => {
+    panel.hidden = true;
+    status.textContent = "";
+    delete status.dataset.tone;
+    container.replaceChildren();
+  });
+  return { button, panel };
+}
+
 function settingRow(item) {
   const control = controlFor(item);
+  const ollama = item.key === "ollama_base_url" && control ? ollamaConnectionControls(control) : null;
   const readonlyValue = item.secret
     ? item.configured
       ? "definida"
@@ -908,6 +1017,7 @@ function settingRow(item) {
     ]),
     el("div", { class: "setting-control" }, [
       control || el("code", { class: "setting-value", text: readonlyValue }),
+      ollama?.button,
       el("span", { class: `tag tag-${item.source}`, text: SOURCE_LABELS[item.source] || item.source }),
       item.restart_required ? el("span", { class: "tag tag-warn", text: "requiere reinicio" }) : null,
       item.source === "override" && item.editable
@@ -921,6 +1031,7 @@ function settingRow(item) {
             "Restablecer"
           )
         : null,
+      ollama?.panel,
     ]),
   ]);
 

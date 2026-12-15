@@ -90,3 +90,73 @@ def test_delete_resets_override_and_unknown_key_returns_404(make_settings):
     assert reset.status_code == 200
     assert reset.json()["snapshot"]["overrides"] == []
     assert missing.status_code == 404
+
+
+def test_ollama_connection_returns_available_models(make_settings, fake_ollama):
+    app, _ = _app_with_store(make_settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/settings/ollama/test", json={"base_url": fake_ollama.base_url}
+        )
+        settings = client.get("/api/v1/settings").json()
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["base_url"] == fake_ollama.base_url
+    assert [model["name"] for model in payload["models"]] == [
+        "llama3.1:8b",
+        "nomic-embed-text",
+    ]
+    assert payload["models"][0]["size_bytes"] == 42
+    assert payload["latency_ms"] >= 0
+    assert settings["overrides"] == []
+
+
+def test_ollama_connection_uses_configured_url_when_body_is_empty(make_settings, fake_ollama):
+    app, _ = _app_with_store(lambda: make_settings(ollama_base_url=fake_ollama.base_url))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/settings/ollama/test")
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert len(response.json()["models"]) == 2
+
+
+def test_ollama_connection_reports_unreachable_host(make_settings):
+    app, _ = _app_with_store(make_settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/settings/ollama/test", json={"base_url": "http://127.0.0.1:1"}
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False
+    assert payload["models"] == []
+    assert "No se pudo conectar" in payload["detail"]
+
+
+def test_ollama_connection_rejects_invalid_urls(make_settings):
+    app, _ = _app_with_store(make_settings)
+    with TestClient(app) as client:
+        ftp = client.post(
+            "/api/v1/settings/ollama/test", json={"base_url": "ftp://localhost:11434"}
+        )
+        credentials = client.post(
+            "/api/v1/settings/ollama/test",
+            json={"base_url": "http://user:secret@localhost:11434"},
+        )
+        query = client.post(
+            "/api/v1/settings/ollama/test",
+            json={"base_url": "http://localhost:11434?x=1"},
+        )
+        empty = client.post("/api/v1/settings/ollama/test", json={"base_url": ""})
+        malformed = client.post("/api/v1/settings/ollama/test", json={"base_url": "http://[::1"})
+
+    assert ftp.status_code == 422
+    assert credentials.status_code == 422
+    assert query.status_code == 422
+    assert empty.status_code == 422
+    assert malformed.status_code == 422
+    assert "credenciales" in credentials.json()["detail"]

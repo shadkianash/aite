@@ -525,6 +525,7 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
   border-bottom: 1px solid var(--line-soft);
 }
 .setting-row:last-child { border-bottom: 0; }
+.setting-row[data-setting="ollama_base_url"] { align-items: start; }
 .setting-row[data-dirty="true"] { background: rgb(240 166 60 / 0.04); }
 
 .setting-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
@@ -549,6 +550,7 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
   justify-content: flex-end;
   gap: 8px;
 }
+.setting-control > .setting-input { width: 190px; }
 .setting-input {
   width: 190px;
   padding: 7px 9px;
@@ -579,6 +581,48 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
   cursor: pointer;
 }
 .setting-reset:hover { color: var(--amber); }
+.btn-small { padding: 7px 10px; font-size: 10px; letter-spacing: 0.06em; }
+
+.ollama-connection {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  padding-top: 2px;
+}
+.ollama-status {
+  min-height: 1em;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  text-align: right;
+}
+.ollama-status[data-tone="ok"] { color: var(--green); }
+.ollama-status[data-tone="bad"] { color: var(--red); }
+.ollama-status[data-tone="warn"] { color: var(--amber); }
+.ollama-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ollama-model-label {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.ollama-model-select { width: 230px; }
+.ollama-model-hint {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--faint);
+  text-align: right;
+}
 
 .tag {
   padding: 2px 6px;
@@ -623,6 +667,9 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
 @media (max-width: 860px) {
   .setting-row, .dep-row { grid-template-columns: 1fr; }
   .setting-control { justify-content: flex-start; }
+  .ollama-connection { justify-items: start; }
+  .ollama-status, .ollama-model-hint { text-align: left; }
+  .ollama-models { justify-content: flex-start; }
 }
 
 /* ------------------------------------------------------------- incidents --- */

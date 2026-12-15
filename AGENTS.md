@@ -15,6 +15,8 @@ cybersecurity support platform).
 - Runtime configuration is complete: `backend/core/settings_registry.py` is the
   catalog, overrides persist in PostgreSQL (`app_settings`, migration `0002`) and
   are served by `GET/PATCH /api/v1/settings` + `DELETE /api/v1/settings/{key}`.
+  `POST /api/v1/settings/ollama/test` probes `/api/tags` without persisting; the
+  settings UI uses it to offer a model picker that writes `OLLAMA_CHAT_MODEL`.
   Secrets are never serialized; only `configured` is exposed.
 - Phase 3 (ingestion) is complete: `backend/parsers/` detects format/encoding/
   technology, parses LOG/TXT/CSV/JSON/JSONL/XML/ZIP, normalizes severity and
@@ -46,7 +48,7 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 162 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 166 tests, no services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run

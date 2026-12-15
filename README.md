@@ -380,13 +380,18 @@ editables se guardan en la tabla `app_settings` (PostgreSQL) y se aplican:
 
 - **En caliente**: modelos de Ollama, temperatura, ventana de contexto, límites
   del agente, límites de carga.
-- **Al reiniciar**: `OLLAMA_TIMEOUT_SECONDS`, `LOG_LEVEL`, `LOG_FORMAT`. El valor
-  queda persistido y el backend lo toma en el próximo arranque.
+- **Al reiniciar**: `OLLAMA_BASE_URL`, `OLLAMA_TIMEOUT_SECONDS`, `QDRANT_URL`,
+  `QDRANT_TIMEOUT_SECONDS`, `QDRANT_PREFER_GRPC`, `LOG_LEVEL`, `LOG_FORMAT` y
+  `HEALTH_CHECK_TIMEOUT_SECONDS`. El valor queda persistido y el backend lo toma
+  en el próximo arranque.
 
 Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`) nunca se
-devuelven: la API solo informa `configured: true/false`. Los parámetros de
-conexión (host, puerto, URL de servicios) son de solo lectura desde la consola:
-se cambian en `.env` y se reinicia el stack.
+devuelven: la API solo informa `configured: true/false`.
+
+La fila **Ollama** incluye **Probar conexión**: consulta `/api/tags` contra la URL
+escrita en el formulario (sin guardarla) y, si responde, muestra un selector con
+los modelos disponibles. Elegir un modelo actualiza `OLLAMA_CHAT_MODEL`; hay que
+pulsar **Guardar cambios** para persistirlo.
 
 ## 7. API
 
@@ -405,6 +410,7 @@ se cambian en `.env` y se reinicia el stack.
 | GET | `/api/v1/incidents/{id}/report` | informe Markdown descargable |
 | GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
 | PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
+| POST | `/api/v1/settings/ollama/test` | prueba la URL de Ollama y lista sus modelos |
 | DELETE | `/api/v1/settings/{key}` | elimina el override y vuelve al entorno/default |
 | GET | `/docs` | Swagger UI |
 | GET | `/openapi.json` | especificación OpenAPI |
@@ -422,7 +428,7 @@ validación devuelven 413/415/422 con un mensaje explícito y sin detalles inter
 | Incidentes | crea expedientes, sube múltiples logs o ZIP, analiza y descarga el informe |
 | Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
 | Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
-| Configuración | parámetros por componente, edición en caliente o con reinicio, reset y estado de PostgreSQL/Qdrant/Ollama |
+| Configuración | parámetros por componente, edición en caliente o con reinicio, prueba de conexión y selección de modelo de Ollama, reset y estado de PostgreSQL/Qdrant/Ollama |
 
 Detalles funcionales:
 
@@ -610,7 +616,7 @@ Cobertura actual:
 | Especialista Cortex XDR (esquema, reparación, evidencia, prompt) | 8 |
 | Supervisor (ruteo, no soportado, consolidación, fallas) | 7 |
 | Contrato HTTP de `/api/v1/agent/query` | 8 |
-| Configuración en caliente (registro, validación, overrides, API) | 26 |
+| Configuración en caliente (registro, validación, overrides, API, prueba de Ollama) | 30 |
 | Detección de formato, parsers y normalización | 17 |
 | Seguridad de carga (nombres, tamaños, ZIP bomb, traversal, symlinks) | 14 |
 | Correlación, timeline e inconsistencias | 9 |
@@ -621,7 +627,7 @@ Cobertura actual:
 | Integración: PostgreSQL, Qdrant, overrides, incidentes y RAG | 9 |
 | Docker Compose: servicios, defaults y cobertura de variables | 7 |
 
-Resultado de la última ejecución: **162 unitarias + 9 de integración + 9 de
+Resultado de la última ejecución: **166 unitarias + 9 de integración + 9 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
