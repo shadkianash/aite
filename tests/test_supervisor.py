@@ -142,3 +142,97 @@ async def test_multiple_technologies_produce_a_warning(make_settings, fake_ollam
 
     assert outcome.technology == "cortex_xdr"
     assert any("varias tecnologías" in warning for warning in outcome.warnings)
+
+
+class _WindowsStub(StubSpecialist):
+    key = "windows"
+    label = "Stub Windows"
+    vendor = "Microsoft"
+    product = "Windows"
+    aliases = ("windows",)
+
+
+async def test_auto_strategy_consolidates_multiple_implemented_specialists(
+    make_settings, fake_ollama
+):
+    cortex = StubSpecialist(
+        SpecialistResult(
+            status="completed",
+            report=make_report(
+                evidence=[{"message": "cortex event", "file": "cortex.log", "line": 1}],
+                additional_information_needed=[],
+            ),
+            model="llama3.1:8b",
+            latency_ms=1.0,
+        )
+    )
+    windows = _WindowsStub(
+        SpecialistResult(
+            status="completed",
+            report=make_report(
+                summary="Windows service stopped",
+                evidence=[{"message": "service event", "file": "system.evtx", "line": 2}],
+                additional_information_needed=[],
+            ),
+            model="llama3.1:8b",
+            latency_ms=1.0,
+        )
+    )
+    settings = make_settings()
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
+    supervisor = Supervisor(
+        settings=settings,
+        llm=client,
+        specialists={"cortex_xdr": cortex, "windows": windows},
+    )
+    try:
+        outcome = await supervisor.handle(
+            SupervisorRequest(query="Cortex XDR y Windows: el agente no reporta")
+        )
+    finally:
+        await client.close()
+
+    assert outcome.status == "completed"
+    assert outcome.specialist == "orchestrator"
+    assert outcome.specialists == ("cortex_xdr", "windows")
+    assert len(outcome.report["evidence"]) == 2
+    assert "Stub Cortex XDR" in outcome.report["summary"]
+    assert "Stub Windows" in outcome.report["summary"]
+
+
+async def test_single_strategy_keeps_the_primary_specialist(make_settings, fake_ollama):
+    cortex = StubSpecialist(
+        SpecialistResult(
+            status="completed",
+            report=make_report(evidence=[{"message": "cortex", "file": "cortex.log", "line": 1}]),
+            model="llama3.1:8b",
+            latency_ms=1.0,
+        )
+    )
+    windows = _WindowsStub(
+        SpecialistResult(
+            status="completed",
+            report=make_report(evidence=[{"message": "windows", "file": "system.evtx", "line": 2}]),
+            model="llama3.1:8b",
+            latency_ms=1.0,
+        )
+    )
+    settings = make_settings()
+    client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
+    supervisor = Supervisor(
+        settings=settings,
+        llm=client,
+        specialists={"cortex_xdr": cortex, "windows": windows},
+    )
+    try:
+        outcome = await supervisor.handle(
+            SupervisorRequest(
+                query="Cortex XDR y Windows: el agente no reporta",
+                strategy="single",
+            )
+        )
+    finally:
+        await client.close()
+
+    assert outcome.specialist == "cortex_xdr"
+    assert outcome.specialists == ("cortex_xdr",)

@@ -26,11 +26,12 @@ class CortexXDRSpecialist(BaseSpecialist):
         llm: OllamaClient,
         settings: Settings,
         database: Database,
+        tools: ToolRegistry | None = None,
     ) -> None:
         super().__init__(
             llm=llm,
             settings=settings,
-            tools=ToolRegistry([IncidentContextTool(database)]),
+            tools=tools or ToolRegistry([IncidentContextTool(database)]),
         )
 
     @property
@@ -57,5 +58,5 @@ class CortexXDRSpecialist(BaseSpecialist):
         return sanitize_report(
             report,
             evidence_corpus=corpus,
-            documentation_available=False,
+            documentation_available=bool(context.get("documentation", {}).get("results")),
         )

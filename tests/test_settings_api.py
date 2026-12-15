@@ -22,7 +22,7 @@ def test_get_settings_returns_groups_without_secrets(make_settings):
 
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload["groups"]) == 9
+    assert len(payload["groups"]) == 11
     assert payload["overrides"] == []
     items = {item["key"]: item for group in payload["groups"] for item in group["items"]}
     assert items["postgres_password"]["secret"] is True

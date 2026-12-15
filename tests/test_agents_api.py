@@ -55,15 +55,28 @@ def test_create_list_route_and_delete_configurable_agent(make_settings, fake_oll
                     "vendor": "Trellix",
                     "product": "Endpoint Security",
                     "aliases": ["trellix", "mcafee epo"],
+                    "tools": ["get_incident_context", "search_documentation"],
                 },
             )
             assert created.status_code == 201, created.text
             assert created.json()["key"] == key
+            assert created.json()["tools"] == [
+                "get_incident_context",
+                "search_documentation",
+            ]
+
+            tools = client.get("/api/v1/agents/tools")
+            assert tools.status_code == 200
+            assert {item["name"] for item in tools.json()["items"]} == {
+                "get_incident_context",
+                "search_documentation",
+                "search_web",
+            }
 
             listing = client.get("/api/v1/agents")
             assert listing.status_code == 200
             keys = {item["key"] for item in listing.json()["items"]}
-            assert "cortex_xdr" in keys
+            assert {"cortex_xdr", "windows", "linux", "cybersecurity", "orchestrator"} <= keys
             assert key in keys
 
             report = make_report(

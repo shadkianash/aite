@@ -44,6 +44,10 @@ class AgentQueryRequest(BaseModel):
         description="Nombres de archivos ya cargados en el incidente",
     )
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    strategy: Literal["auto", "single", "swarm"] = Field(
+        default="auto",
+        description="auto usa el orquestador cuando hay varios especialistas aplicables",
+    )
 
 
 class AgentMeta(BaseModel):
@@ -58,6 +62,7 @@ class AgentQueryResponse(BaseModel):
     technology: str | None
     technology_label: str | None
     specialist: str | None
+    specialists: list[str] = Field(default_factory=list)
     message: str
     report: DiagnosticReport | None
     warnings: list[str]

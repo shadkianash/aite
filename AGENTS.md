@@ -32,8 +32,25 @@ cybersecurity support platform).
 - Phase 6 is complete: `POST /incidents/{id}/analyze`, Markdown reports, a
   bundled Open WebUI service, an OpenAI-compatible adapter, persistent incident
   chat, clickable evidence with a source-line modal and an agent wizard.
+- Multi-agent extension: `backend/agents/supervisor.py` routes `auto` queries to
+  a swarm when several implemented specialists match, runs them concurrently and
+  consolidates reports. `strategy` accepts `auto`, `single` or `swarm`.
+- Built-in specialists live in `backend/agents/specialists/profiles.py`:
+  Cortex XDR plus Windows, Linux and vendor-neutral cybersecurity.
+- `backend/agents/skills.py` is the controlled tool catalog:
+  `get_incident_context`, `search_documentation` (approved RAG collections) and
+  optional `search_web` (SearXNG). Tools are declared per profile and run by
+  `collect_context`; the model never selects tools.
+- `custom_agents.tools` persists the selected tools (migration `0005`); chat
+  messages use a monotonic `sequence` (migration `0006`) so turns stay ordered
+  even when two inserts share the same timestamp.
+- Open WebUI settings are editable in the console (`tools` and `openwebui`
+  groups). `GET /api/v1/integrations/openwebui` exposes the effective config and
+  `POST .../apply` pushes the OpenAI-compatible connection through Open WebUI's
+  admin API. URLs, model, adapter key and admin key are editable from the
+  settings UI; secrets are write-only and never serialized.
   Hardening (secret redaction, retention, access control/authentication) remains
-  phase 7.
+  phase 8.
 - `docker compose up -d --build` starts the complete stack with no `.env`:
   PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
   Open WebUI. Every setting has a default in `docker-compose.yml` and is
@@ -61,8 +78,8 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 175 tests, no services
-.venv/bin/python -m pytest                         # 188 tests with services
+.venv/bin/python -m pytest -m "not integration"     # unit tests, no services
+.venv/bin/python -m pytest                         # all tests with services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
@@ -86,6 +103,9 @@ docker compose exec backend alembic upgrade head
   not mocks of our own modules.
 - Agent graphs use explicit TypedDict state and deterministic edges. The model
   never chooses nodes or tools; tools are called by `collect_context`.
+- New tools must be registered in `TOOL_DEFINITIONS` and `build_tool_registry`;
+  custom profiles validate names against that catalog. Documentation search must
+  use approved RAG collections, never raw log lines.
 - Specialist output is validated with Pydantic and then sanitized
   (`backend/agents/validation.py`): unverifiable evidence and documentation are
   dropped before responding.

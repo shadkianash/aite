@@ -4,6 +4,29 @@
  */
 
 const STEPS = ["Identidad", "Instrucciones", "Revisión"];
+const FALLBACK_TOOLS = [
+  {
+    name: "get_incident_context",
+    label: "Contexto del incidente",
+    description: "Metadatos y archivos del incidente.",
+    configured: true,
+    requires_configuration: false,
+  },
+  {
+    name: "search_documentation",
+    label: "Repositorio documental",
+    description: "Documentación aprobada en Qdrant.",
+    configured: true,
+    requires_configuration: false,
+  },
+  {
+    name: "search_web",
+    label: "Búsqueda web",
+    description: "Requiere configurar WEB_SEARCH_URL.",
+    configured: false,
+    requires_configuration: true,
+  },
+];
 
 export function createAgentsController({
   els,
@@ -20,8 +43,10 @@ export function createAgentsController({
     product: "",
     aliases: "",
     system_prompt: "",
+    tools: ["get_incident_context", "search_documentation"],
   };
   let step = 0;
+  let tools = FALLBACK_TOOLS;
   state.agentCreating = false;
 
   function statusNode() {
@@ -91,6 +116,45 @@ export function createAgentsController({
     );
   }
 
+  function toolChoices() {
+    return el(
+      "div",
+      { class: "tool-choices" },
+      tools.map((tool) => {
+        const disabled = tool.requires_configuration && !tool.configured;
+        const checkbox = el("input", {
+          type: "checkbox",
+          class: "setting-check",
+          value: tool.name,
+          checked: draft.tools.includes(tool.name),
+          disabled,
+          on: {
+            change: (event) => {
+              if (event.target.checked) {
+                if (!draft.tools.includes(tool.name)) draft.tools.push(tool.name);
+              } else {
+                draft.tools = draft.tools.filter((name) => name !== tool.name);
+              }
+            },
+          },
+        });
+        return el("label", { class: `tool-choice${disabled ? " is-disabled" : ""}` }, [
+          checkbox,
+          el("span", { class: "tool-choice-body" }, [
+            el("span", { class: "tool-choice-name", text: tool.label }),
+            el("span", { class: "tool-choice-desc", text: tool.description }),
+            disabled
+              ? el("span", {
+                  class: "tool-choice-warning",
+                  text: "Configurá la búsqueda web en Configuración para habilitarla.",
+                })
+              : null,
+          ]),
+        ]);
+      })
+    );
+  }
+
   function identityStep() {
     return el("div", {}, [
       field("Clave técnica", textInput("key", "trellix_edr", "40"), "Única, sin espacios. Ej.: trellix_edr."),
@@ -136,6 +200,7 @@ export function createAgentsController({
           "Estas instrucciones se combinan con las reglas comunes de evidencia, seguridad y " +
           "prohibición de remediación automática. Si las dejás vacías, se usa una plantilla.",
       }),
+      field("Herramientas", toolChoices(), "El agente solo ejecuta las herramientas seleccionadas."),
       field(
         "Instrucciones del especialista",
         el("textarea", {
@@ -161,6 +226,13 @@ export function createAgentsController({
         el("dt", { text: "Nombre" }), el("dd", { text: draft.label }),
         el("dt", { text: "Fabricante / producto" }), el("dd", { text: `${draft.vendor} / ${draft.product}` }),
         el("dt", { text: "Aliases" }), el("dd", { text: aliases.join(", ") }),
+        el("dt", { text: "Herramientas" }),
+        el("dd", {
+          text:
+            draft.tools
+              .map((name) => tools.find((tool) => tool.name === name)?.label || name)
+              .join(", ") || "Ninguna",
+        }),
         el("dt", { text: "Instrucciones" }),
         el("dd", { text: draft.system_prompt.trim() || "Plantilla automática" }),
       ]),
@@ -203,6 +275,10 @@ export function createAgentsController({
           (agent.builtin ? "incluido" : `creado ${formatTimestamp(agent.created_at)}`),
       }),
       el("div", { class: "agent-card-meta", text: `Aliases: ${(agent.aliases || []).join(", ")}` }),
+      el("div", {
+        class: "agent-card-meta",
+        text: `Herramientas: ${(agent.tools || []).join(", ") || "—"}`,
+      }),
       agent.builtin
         ? null
         : el("div", { class: "agent-card-actions" }, [
@@ -227,16 +303,24 @@ export function createAgentsController({
   async function loadAgents() {
     els.agentList.replaceChildren(emptyNote("Cargando agentes…"));
     try {
-      const response = await fetch("/api/v1/agents", { cache: "no-store" });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        setStatus(parseApiError(payload, response.status), "bad");
+      const [agentsResponse, toolsResponse] = await Promise.all([
+        fetch("/api/v1/agents", { cache: "no-store" }),
+        fetch("/api/v1/agents/tools", { cache: "no-store" }),
+      ]);
+      const payload = await agentsResponse.json().catch(() => null);
+      if (!agentsResponse.ok) {
+        setStatus(parseApiError(payload, agentsResponse.status), "bad");
         els.agentList.replaceChildren(emptyNote("No se pudieron cargar los agentes."));
         renderWizard();
         return;
       }
+      if (toolsResponse.ok) {
+        const catalog = await toolsResponse.json().catch(() => null);
+        if (Array.isArray(catalog?.items) && catalog.items.length) tools = catalog.items;
+      }
       state.agents = payload.items || [];
       renderList();
+      renderWizard();
     } catch {
       setStatus("No se pudo contactar al backend.", "bad");
       els.agentList.replaceChildren(emptyNote("No se pudieron cargar los agentes."));
@@ -260,6 +344,7 @@ export function createAgentsController({
           product: draft.product,
           aliases: parseAliases(),
           system_prompt: draft.system_prompt.trim() || null,
+          tools: draft.tools,
         }),
       });
       const payload = await response.json().catch(() => null);
@@ -268,7 +353,15 @@ export function createAgentsController({
         renderWizard();
         return;
       }
-      Object.assign(draft, { key: "", label: "", vendor: "", product: "", aliases: "", system_prompt: "" });
+      Object.assign(draft, {
+        key: "",
+        label: "",
+        vendor: "",
+        product: "",
+        aliases: "",
+        system_prompt: "",
+        tools: ["get_incident_context", "search_documentation"],
+      });
       step = 0;
       setStatus(`Agente ${payload.label} creado y disponible para el supervisor.`, "ok");
       await loadAgents();

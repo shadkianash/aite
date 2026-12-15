@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+from backend.agents.skills import DEFAULT_TOOL_NAMES, TOOL_NAMES, normalize_tool_names
 
 KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{2,39}$")
 
@@ -26,6 +29,12 @@ class AgentProfileCreate(BaseModel):
         default=None,
         max_length=8000,
         description="Instrucciones propias del especialista; se le agregan las reglas comunes",
+    )
+    tools: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_TOOL_NAMES),
+        min_length=1,
+        max_length=len(TOOL_NAMES),
+        description="Herramientas habilitadas para este especialista",
     )
 
     @field_validator("key")
@@ -59,6 +68,16 @@ class AgentProfileCreate(BaseModel):
             raise ValueError("Indicá al menos un alias.")
         return aliases
 
+    @field_validator("tools")
+    @classmethod
+    def _validate_tools(cls, values: list[str]) -> list[str]:
+        normalized = normalize_tool_names(values)
+        if not normalized:
+            raise ValueError("Seleccioná al menos una herramienta conocida.")
+        if len(normalized) != len(values):
+            raise ValueError("Hay herramientas desconocidas o repetidas.")
+        return list(normalized)
+
 
 class AgentProfileRead(BaseModel):
     id: uuid.UUID | None = None
@@ -67,6 +86,8 @@ class AgentProfileRead(BaseModel):
     vendor: str
     product: str
     aliases: list[str]
+    tools: list[str] = Field(default_factory=list)
+    role: Literal["specialist", "orchestrator"] = "specialist"
     enabled: bool = True
     builtin: bool = False
     created_at: datetime | None = None
@@ -74,3 +95,15 @@ class AgentProfileRead(BaseModel):
 
 class AgentList(BaseModel):
     items: list[AgentProfileRead]
+
+
+class ToolCatalogItem(BaseModel):
+    name: str
+    label: str
+    description: str
+    configured: bool = True
+    requires_configuration: bool = False
+
+
+class ToolCatalog(BaseModel):
+    items: list[ToolCatalogItem]

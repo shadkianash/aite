@@ -798,6 +798,11 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
 .chat-composer { display: grid; gap: 8px; margin-top: 10px; }
 .chat-composer textarea { min-height: 88px; }
 .chat-meta { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.chat-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.chat-badge {
+  font-family: var(--mono); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase;
+  padding: 4px 7px; border: 1px solid var(--teal-deep); color: var(--teal);
+}
 
 /* --------------------------------------------------------------- wizard --- */
 
@@ -823,6 +828,23 @@ textarea:focus, input[type="text"]:focus { outline: none; border-color: var(--am
 .agent-card-meta { font-family: var(--mono); font-size: 10px; color: var(--faint); }
 .agent-card-actions { display: flex; justify-content: flex-end; }
 .agent-card-actions .btn { padding: 6px 10px; font-size: 9px; }
+.tool-choices { display: grid; gap: 7px; }
+.tool-choice {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start;
+  padding: 9px 10px; border: 1px solid var(--line-soft); background: var(--panel-2);
+}
+.tool-choice.is-disabled { opacity: 0.58; }
+.tool-choice-body { display: grid; gap: 2px; }
+.tool-choice-name { font-size: 13px; color: var(--text); }
+.tool-choice-desc { font-family: var(--mono); font-size: 10px; color: var(--faint); }
+.tool-choice-warning { font-family: var(--mono); font-size: 9.5px; color: var(--amber); }
+.integration-grid {
+  display: grid; grid-template-columns: minmax(150px, 0.4fr) minmax(0, 1fr);
+  gap: 6px 12px; margin: 0; padding: 12px; border: 1px solid var(--line-soft);
+  background: var(--panel-2); font-size: 13px;
+}
+.integration-grid dt { font-family: var(--mono); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+.integration-grid dd { margin: 0; word-break: break-word; }
 
 /* ---------------------------------------------------------------- modal --- */
 

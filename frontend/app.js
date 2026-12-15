@@ -86,6 +86,7 @@ const state = {
   healthTimer: null,
   health: null,
   settings: null,
+  openwebui: null,
   incidents: [],
   selectedIncidentId: null,
   incidentDetail: null,
@@ -876,17 +877,19 @@ function controlFor(item) {
     );
   }
   const numeric = item.kind === "int" || item.kind === "float";
+  const secret = item.kind === "secret";
   return el("input", {
     class: "setting-input",
-    type: numeric ? "number" : "text",
-    value: item.value ?? "",
+    type: secret ? "password" : numeric ? "number" : "text",
+    value: secret ? "" : (item.value ?? ""),
+    placeholder: secret ? "definir nueva clave (no se muestra)" : undefined,
     step: item.kind === "float" ? "0.1" : numeric ? "1" : undefined,
     min: item.minimum ?? undefined,
     max: item.maximum ?? undefined,
     "data-key": item.key,
     "data-kind": item.kind,
     "aria-label": item.label,
-    autocomplete: "off",
+    autocomplete: secret ? "new-password" : "off",
     spellcheck: "false",
   });
 }
@@ -1038,6 +1041,9 @@ function settingRow(item) {
     el("div", { class: "setting-control" }, [
       control || el("code", { class: "setting-value", text: readonlyValue }),
       ollama?.button,
+      item.secret
+        ? el("span", { class: "tag tag-default", text: item.configured ? "definida" : "no definida" })
+        : null,
       el("span", { class: `tag tag-${item.source}`, text: SOURCE_LABELS[item.source] || item.source }),
       item.restart_required ? el("span", { class: "tag tag-warn", text: "requiere reinicio" }) : null,
       item.source === "override" && item.editable
@@ -1106,9 +1112,87 @@ function renderDependencies() {
   );
 }
 
+function openwebuiStatusNode() {
+  return el("p", { class: "settings-status", role: "status", "aria-live": "polite" });
+}
+
+async function applyOpenWebUI(status) {
+  status.textContent = "Aplicando conexión en Open WebUI…";
+  status.dataset.tone = "warn";
+  try {
+    const response = await fetch("/api/v1/integrations/openwebui/apply", { method: "POST" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      status.textContent = parseApiError(payload, response.status);
+      status.dataset.tone = "bad";
+      return;
+    }
+    status.textContent = payload.detail || "Conexión aplicada.";
+    status.dataset.tone = "ok";
+  } catch {
+    status.textContent = "No se pudo contactar al backend.";
+    status.dataset.tone = "bad";
+  }
+}
+
+function openwebuiPanel() {
+  const config = state.openwebui;
+  if (!config) return null;
+  const status = openwebuiStatusNode();
+  const apply = el(
+    "button",
+    {
+      class: "btn btn-primary btn-small",
+      type: "button",
+      disabled: !config.enabled,
+      on: { click: () => applyOpenWebUI(status) },
+    },
+    "Aplicar conexión a Open WebUI"
+  );
+  const link = el("a", {
+    class: "btn btn-quiet btn-small",
+    href: config.public_url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    text: "Abrir Open WebUI",
+  });
+  return el("section", { class: "panel settings-group openwebui-panel" }, [
+    el("header", { class: "settings-group-head" }, [
+      el("h2", { text: "Conexión con Open WebUI" }),
+      el("p", {
+        class: "settings-group-desc",
+        text:
+          "Estos valores salen de la configuración del backend. Aplicarlos escribe la " +
+          "conexión OpenAI-compatible en Open WebUI sin cargarla a mano.",
+      }),
+    ]),
+    el("dl", { class: "integration-grid" }, [
+      el("dt", { text: "URL pública" }), el("dd", { text: config.public_url }),
+      el("dt", { text: "URL interna" }), el("dd", { text: config.base_url }),
+      el("dt", { text: "Endpoint OpenAI" }), el("dd", { text: config.openai_base_url }),
+      el("dt", { text: "Modelo" }), el("dd", { text: config.model }),
+      el("dt", { text: "API key del adaptador" }),
+      el("dd", { text: config.api_key_configured ? "definida" : "sin autenticación" }),
+      el("dt", { text: "API key de administración" }),
+      el("dd", { text: config.admin_api_key_configured ? "definida" : "no definida" }),
+    ]),
+    el("div", { class: "actions" }, [apply, link]),
+    el("p", {
+      class: "hint",
+      text:
+        "Si Open WebUI tiene autenticación, cargá OPENWEBUI_ADMIN_API_KEY en Configuración. " +
+        "El botón no modifica OLLAMA_BASE_URL ni reinicia servicios.",
+    }),
+    status,
+  ]);
+}
+
 function renderSettings() {
   if (!state.settings) return;
-  els.settingsGroups.replaceChildren(...state.settings.groups.map(settingGroup));
+  const nodes = state.settings.groups.map(settingGroup);
+  const integration = openwebuiPanel();
+  if (integration) nodes.push(integration);
+  els.settingsGroups.replaceChildren(...nodes);
   renderDependencies();
   updateSaveState();
 }
@@ -1186,13 +1270,19 @@ async function resetSetting(key) {
 async function loadSettings() {
   settingsStatus("Cargando configuración…");
   try {
-    const response = await fetch("/api/v1/settings", { cache: "no-store" });
+    const [response, integrationResponse] = await Promise.all([
+      fetch("/api/v1/settings", { cache: "no-store" }),
+      fetch("/api/v1/integrations/openwebui", { cache: "no-store" }),
+    ]);
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       settingsStatus(parseApiError(payload, response.status), "bad");
       return;
     }
     state.settings = payload;
+    state.openwebui = integrationResponse.ok
+      ? await integrationResponse.json().catch(() => null)
+      : null;
     renderSettings();
     const overrides = payload.overrides.length;
     settingsStatus(

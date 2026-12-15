@@ -44,6 +44,7 @@ class CustomAgentProfile:
     product: str
     aliases: tuple[str, ...]
     system_prompt: str
+    tools: tuple[str, ...] = ()
 
 
 class ConfigurableSpecialist(BaseSpecialist):
@@ -54,6 +55,7 @@ class ConfigurableSpecialist(BaseSpecialist):
         llm: OllamaClient,
         settings: Settings,
         database: Database,
+        tools: ToolRegistry | None = None,
     ) -> None:
         self.key = profile.key
         self.label = profile.label
@@ -64,7 +66,7 @@ class ConfigurableSpecialist(BaseSpecialist):
         super().__init__(
             llm=llm,
             settings=settings,
-            tools=ToolRegistry([IncidentContextTool(database)]),
+            tools=tools or ToolRegistry([IncidentContextTool(database)]),
         )
 
     @property
@@ -117,4 +119,8 @@ class ConfigurableSpecialist(BaseSpecialist):
             + "\n"
             + json.dumps(context, ensure_ascii=False, default=str)
         )
-        return sanitize_report(report, evidence_corpus=corpus, documentation_available=False)
+        return sanitize_report(
+            report,
+            evidence_corpus=corpus,
+            documentation_available=bool(context.get("documentation", {}).get("results")),
+        )

@@ -18,6 +18,7 @@ from typing import Any, ClassVar, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from backend.agents.skills import DOCUMENTATION_SEARCH, INCIDENT_CONTEXT, WEB_SEARCH
 from backend.agents.tooling import ToolExecutionError, ToolRegistry
 from backend.config import Settings
 from backend.core.clients.ollama import ChatMessage, OllamaClient
@@ -153,25 +154,51 @@ class BaseSpecialist(ABC):
 
     async def collect_context(self, request: SpecialistRequest) -> dict[str, Any]:
         context: dict[str, Any] = {"attachments": list(request.attachments)}
-        if not request.incident_id:
-            return context
+        if request.incident_id and INCIDENT_CONTEXT in self._tools:
+            try:
+                context["incident"] = await self._tools.run(
+                    INCIDENT_CONTEXT,
+                    incident_id=request.incident_id,
+                    client_id=request.client_id,
+                )
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Incident context tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["incident"] = {"found": False, "reason": "tool_error"}
 
-        if "get_incident_context" not in self._tools:
-            context["incident"] = {"found": False, "reason": "tool_not_available"}
-            return context
+        if DOCUMENTATION_SEARCH in self._tools:
+            try:
+                context["documentation"] = await self._tools.run(
+                    DOCUMENTATION_SEARCH,
+                    query=request.query,
+                    technology=self.key,
+                )
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Documentation tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["documentation"] = {
+                    "available": False,
+                    "reason": "tool_error",
+                    "results": [],
+                }
 
-        try:
-            context["incident"] = await self._tools.run(
-                "get_incident_context",
-                incident_id=request.incident_id,
-                client_id=request.client_id,
-            )
-        except ToolExecutionError as exc:
-            logger.warning(
-                "Incident context tool failed",
-                extra={"specialist": self.key, "error": str(exc)},
-            )
-            context["incident"] = {"found": False, "reason": "tool_error"}
+        if WEB_SEARCH in self._tools:
+            try:
+                context["web_search"] = await self._tools.run(WEB_SEARCH, query=request.query)
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Web search tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["web_search"] = {
+                    "enabled": False,
+                    "reason": "tool_error",
+                    "results": [],
+                }
         return context
 
     async def run(self, request: SpecialistRequest) -> SpecialistResult:

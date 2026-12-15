@@ -4,13 +4,15 @@ Plataforma local de asistencia técnica basada en IA para equipos de soporte de
 soluciones de ciberseguridad. El primer especialista será **Palo Alto Networks
 Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
 
-> **Estado: Fase 6 completada, con chat de incidente, navegación a la línea del log
-> y wizard de agentes.**
+> **Estado: Fase 6 completada y ampliada con orquestador multiagente, herramientas
+> controladas y configuración de Open WebUI desde la consola.**
 > Fases 1-6: scaffolding, agente coordinador LangGraph, especialista Cortex XDR,
 > ingesta multiarchivo/ZIP, análisis y correlación, RAG, informes descargables,
-> consola web, chat persistente por incidente y adaptador OpenAI-compatible para
-> Open WebUI. La validación con muestras reales de Cortex XDR sigue pendiente de
-> que el equipo de soporte las provea (ver [Roadmap](#roadmap)).
+> consola web, chat persistente por incidente, especialistas incluidos para
+> Windows, Linux y seguridad informática, orquestador que consolida varios
+> especialistas, búsqueda documental/web controlada y adaptador OpenAI-compatible
+> para Open WebUI. La validación con muestras reales de Cortex XDR sigue pendiente
+> de que el equipo de soporte las provea (ver [Roadmap](#roadmap)).
 
 ---
 
@@ -66,11 +68,12 @@ POST /api/v1/agent/query
         |
    ¿especialista registrado? --no--> [unsupported] --> respuesta explicativa
         | si
-   [run_specialist]
+   [route]               single | swarm (varios especialistas aplicables)
         |
-        +-- prepare (herramientas deterministas: contexto del incidente)
-        +-- generate (Ollama, JSON schema del informe)
-        +-- validate (Pydantic) --inválido--> repair --> validate (1 reintento)
+   [run_specialist]      prepare -> generate -> validate -> repair (1 intento)
+        |  o
+   [run_swarm]           ejecuta especialistas en paralelo y consolida evidencias,
+                         cronología, hipótesis y documentación sin mezclar causas
         |
    [consolidate]         estado final: completed | insufficient_information
         |
@@ -150,24 +153,28 @@ Decisiones relevantes:
 │   │   ├── health.py           # probes y agregación de estado
 │   │   ├── logging.py          # logging estructurado con request id
 │   │   ├── middleware.py       # correlación de requests y access log
+│   │   ├── openwebui.py        # conexión OpenAI-compatible con Open WebUI
 │   │   └── clients/
 │   │       ├── qdrant.py       # wrapper async de Qdrant
 │   │       └── ollama.py       # cliente async de Ollama
 │   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos, chat, agentes
 │   ├── schemas/                # modelos Pydantic (API, ingesta, informe)
-│   ├── migrations/             # Alembic (revisiones 0001-0004)
+│   ├── migrations/             # Alembic (revisiones 0001-0006)
 │   ├── agents/
 │   │   ├── configurable.py     # especialista dirigido por perfil del wizard
-│   │   ├── supervisor.py       # coordinador LangGraph (clasificar, rutear, consolidar)
+│   │   ├── supervisor.py       # coordinador LangGraph y consolidación de swarm
 │   │   ├── base_agent.py       # grafo base del especialista (prepare/generate/validate/repair)
 │   │   ├── technology.py       # catálogo y detección de tecnología
+│   │   ├── skills.py           # herramientas: contexto, documentación y búsqueda web
 │   │   ├── tooling.py          # contrato de herramientas y registro
 │   │   ├── validation.py       # filtros deterministas de evidencia y documentación
 │   │   ├── registry.py         # especialistas disponibles
-│   │   └── specialists/cortex_xdr/
-│   │       ├── agent.py        # especialista Cortex XDR
-│   │       ├── prompts.py      # reglas del especialista
-│   │       └── tools.py        # contexto de incidente (PostgreSQL)
+│   │   └── specialists/
+│   │       ├── profiles.py     # perfiles incluidos Windows, Linux y ciberseguridad
+│   │       └── cortex_xdr/
+│   │           ├── agent.py    # especialista Cortex XDR
+│   │           ├── prompts.py  # reglas del especialista
+│   │           └── tools.py    # contexto de incidente (PostgreSQL)
 │   ├── parsers/                # detección, parsers y normalización
 │   │   ├── detector.py         # formato, encoding y tecnología
 │   │   ├── generic.py          # parser de líneas configurable
@@ -381,6 +388,19 @@ las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 | `AGENT_MAX_QUERY_CHARS` | `8000` | longitud máxima de consulta |
 | `AGENT_MAX_CONTEXT_CHARS` | `12000` | recorte del contexto enviado al modelo |
 | `AGENT_MAX_HISTORY_TURNS` | `10` | turnos de historial aceptados |
+| `OPENAI_COMPAT_API_KEY` | vacío | Bearer opcional para el adaptador `/v1/*` |
+| `WEB_SEARCH_ENABLED` | `false` | habilita la herramienta de búsqueda web |
+| `WEB_SEARCH_URL` | vacío | endpoint SearXNG (`.../search`) |
+| `WEB_SEARCH_API_KEY` | vacío | API key opcional del buscador |
+| `WEB_SEARCH_TIMEOUT_SECONDS` | `10` | timeout por consulta web |
+| `WEB_SEARCH_MAX_RESULTS` | `5` | resultados máximos por consulta |
+| `OPENWEBUI_ENABLED` | `true` | habilita la integración con Open WebUI |
+| `OPENWEBUI_BASE_URL` | `http://open-webui:8080` | URL interna para sincronizar la conexión |
+| `OPENWEBUI_PUBLIC_URL` | `http://localhost:3000` | URL que abre el analista |
+| `OPENWEBUI_OPENAI_BASE_URL` | `http://backend:8000/v1` | endpoint que consume Open WebUI |
+| `OPENWEBUI_MODEL` | `auto` | modelo visible; `auto` usa `OLLAMA_CHAT_MODEL` |
+| `OPENWEBUI_ADMIN_API_KEY` | vacío | API key de administrador para aplicar la conexión |
+| `OPENWEBUI_TIMEOUT_SECONDS` | `10` | timeout de sincronización |
 | `STORAGE_ROOT` | `/app/storage` en Docker | raíz de archivos |
 | `KNOWLEDGE_BASE_ROOT` | `/app/knowledge-base` en Docker | raíz documental |
 | `UPLOAD_MAX_FILE_SIZE_MB` | `50` | límite por archivo (fase 3) |
@@ -416,8 +436,9 @@ editables se guardan en la tabla `app_settings` (PostgreSQL) y se aplican:
   `HEALTH_CHECK_TIMEOUT_SECONDS`. El valor queda persistido y el backend lo toma
   en el próximo arranque.
 
-Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`) nunca se
-devuelven: la API solo informa `configured: true/false`.
+Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`,
+`OPENAI_COMPAT_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENWEBUI_ADMIN_API_KEY`) nunca
+se devuelven: la API solo informa `configured: true/false`.
 
 La fila **Ollama** incluye **Probar conexión**: consulta `/api/tags` contra la URL
 escrita en el formulario (sin guardarla) y, si responde, muestra un selector con
@@ -444,8 +465,11 @@ pulsar **Guardar cambios** para persistirlo.
 | DELETE | `/api/v1/incidents/{id}/chat` | borra el historial de chat |
 | GET | `/api/v1/incidents/{id}/files/{file_id}/content` | ventana del archivo original alrededor de una línea |
 | GET | `/api/v1/agents` | catálogo de especialistas incluidos y configurados |
-| POST | `/api/v1/agents` | crea un especialista configurable |
+| GET | `/api/v1/agents/tools` | herramientas disponibles y su estado de configuración |
+| POST | `/api/v1/agents` | crea un especialista configurable con herramientas |
 | DELETE | `/api/v1/agents/{key}` | elimina un especialista configurable |
+| GET | `/api/v1/integrations/openwebui` | configuración efectiva para Open WebUI |
+| POST | `/api/v1/integrations/openwebui/apply` | aplica la conexión OpenAI-compatible en Open WebUI |
 | GET | `/v1/models` | modelos disponibles para Open WebUI |
 | POST | `/v1/chat/completions` | adaptador OpenAI-compatible para Open WebUI |
 | GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
@@ -468,8 +492,8 @@ validación devuelven 413/415/422 con un mensaje explícito y sin detalles inter
 | Incidentes | crea expedientes, sube múltiples logs o ZIP, analiza y descarga el informe |
 | Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
 | Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
-| Configuración | parámetros por componente, edición en caliente o con reinicio, prueba de conexión y selección de modelo de Ollama, reset y estado de PostgreSQL/Qdrant/Ollama |
-| Agentes | wizard de identidad, aliases e instrucciones; catálogo y eliminación de agentes configurables |
+| Configuración | parámetros por componente, edición en caliente o con reinicio, prueba de conexión y selección de modelo de Ollama, reset, estado de PostgreSQL/Qdrant/Ollama y sincronización de Open WebUI |
+| Agentes | wizard de identidad, aliases, instrucciones y herramientas; catálogo de incluidos y configurables |
 
 Detalles funcionales:
 
@@ -484,6 +508,15 @@ Detalles funcionales:
 - La vista Configuración muestra las dependencias (PostgreSQL, Qdrant, Ollama)
   con su estado de health y los parámetros de cada componente; guarda solo los
   campos modificados y avisa si alguno requiere reinicio.
+- La tarjeta **Open WebUI** toma URL, endpoint OpenAI-compatible y modelo de la
+  configuración del backend y permite aplicarlos con un botón. No duplica
+  prompts ni herramientas en la interfaz.
+- El **chat del caso** aparece después del análisis y conserva el especialista
+  (o el conjunto consolidado) que analizó el incidente. Incluye un botón directo
+  desde el panel de análisis y persiste el historial en PostgreSQL.
+- El wizard de agentes permite elegir herramientas. La búsqueda documental usa
+  las colecciones aprobadas; la búsqueda web solo se habilita si
+  `WEB_SEARCH_ENABLED=true` y `WEB_SEARCH_URL` apunta a un SearXNG.
 - **Sin autenticación**: pensada para una red interna de confianza. El backend
   sigue siendo independiente de la interfaz y expone la misma API REST.
 
@@ -504,6 +537,7 @@ Respuesta (resumida):
   "technology": "cortex_xdr",
   "technology_label": "Palo Alto Networks Cortex XDR",
   "specialist": "cortex_xdr",
+  "specialists": ["cortex_xdr"],
   "message": "El agente Cortex XDR no reporta al servidor.",
   "report": {
     "summary": "El agente Cortex XDR no reporta al servidor.",
@@ -528,6 +562,13 @@ Estados posibles:
 
 Errores de infraestructura: **503** si Ollama no responde, **502** si responde
 con un error HTTP. Los detalles internos quedan solo en el log.
+
+Con `"strategy": "auto"` (default), si la consulta menciona varios productos con
+especialista implementado, el coordinador ejecuta un swarm controlado y devuelve
+`specialist: "orchestrator"` con `specialists` y un informe consolidado. Con
+`"strategy": "single"` fuerza el especialista primario; `"swarm"` fuerza la
+ejecución múltiple. Los especialistas no se comunican entre sí: el orquestador
+solo consolida sus salidas.
 
 El informe siempre separa hechos, hipótesis e información no disponible. El
 especialista no ejecuta acciones ni propone remediaciones automáticas.
@@ -573,10 +614,15 @@ Ver `knowledge-base/README.md` para el formato de metadatos.
 ### Open WebUI
 
 El backend expone un adaptador OpenAI-compatible sin duplicar prompts ni
-herramientas. `docker-compose.yml` preconfigura Open WebUI con
+herramientas. La consola muestra la configuración efectiva en **Configuración >
+Conexión con Open WebUI** y puede aplicarla por la API de administración de Open
+WebUI. Los valores salen de `OPENWEBUI_*` y se editan desde la consola; si Open
+WebUI tiene autenticación, cargá una API key de administrador en el campo
+`OPENWEBUI_ADMIN_API_KEY` (se guarda en PostgreSQL y nunca se devuelve).
+`docker-compose.yml` también preconfigura
 `OPENAI_API_BASE_URL=http://backend:8000/v1` y espera a que el backend esté
-saludable. Si tu versión de Open WebUI ignora esa variable, agregá la conexión
-manualmente:
+saludable. Si tu versión ignora esa variable, la tarjeta permite sincronizarla o
+agregarla manualmente:
 
 - **Base URL**: `http://backend:8000/v1` si Open WebUI corre en el mismo
   `docker-compose`; `http://localhost:8000/v1` desde el host.
@@ -792,7 +838,8 @@ Pendiente (requisitos del proyecto):
 | 4 ✅ | Análisis: extracción de eventos, correlación, timeline, inconsistencias, evidencias |
 | 5 ✅ | RAG: ingesta documental con aprobación humana, embeddings, 4 colecciones, retrieval filtrado |
 | 6 ✅ | Diagnóstico integrado, informes, chat por incidente, navegación a la línea del log, wizard de agentes y adaptador OpenAI-compatible para Open WebUI |
-| 7 ⏳ | Validación con muestras reales de Cortex XDR; endurecimiento pendiente: detección/redacción de secretos, retención, control de acceso y autenticación |
+| 7 ✅ | Orquestador multiagente, especialistas Windows/Linux/ciberseguridad, herramientas de documentación y búsqueda web, y sincronización de Open WebUI desde la consola |
+| 8 ⏳ | Validación con muestras reales de Cortex XDR; endurecimiento pendiente: detección/redacción de secretos, retención, control de acceso y autenticación |
 
 Cada fase se cierra con pruebas ejecutadas, documentación actualizada y
 autorización explícita antes de cambios arquitectónicos mayores.

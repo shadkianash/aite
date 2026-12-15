@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import SecretStr
 from pydantic_core import PydanticUndefined
 
 from backend.config import Settings
@@ -24,6 +25,8 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
     ("qdrant", "Qdrant", "Base vectorial para el sistema RAG."),
     ("ollama", "Ollama", "Runtime local de modelos de lenguaje y embeddings."),
     ("agent", "Agente", "Límites del coordinador y del especialista."),
+    ("tools", "Herramientas de agentes", "Búsqueda documental y búsqueda web controlada."),
+    ("openwebui", "Open WebUI", "Conexión del adaptador OpenAI-compatible y sincronización."),
     ("storage", "Almacenamiento", "Rutas de archivos y base de conocimiento."),
     ("uploads", "Carga de archivos", "Límites de ingesta y protección contra archivos maliciosos."),
     ("health", "Health checks", "Sondeo de dependencias."),
@@ -365,6 +368,133 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         maximum=50,
     ),
     SettingDefinition(
+        "web_search_enabled",
+        "WEB_SEARCH_ENABLED",
+        "tools",
+        "Búsqueda web",
+        "bool",
+        "Permite que los especialistas consulten el endpoint SearXNG configurado.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "web_search_url",
+        "WEB_SEARCH_URL",
+        "tools",
+        "Endpoint SearXNG",
+        "string",
+        "URL base o /search de SearXNG. Vacío deja la herramienta sin configurar.",
+        editable=True,
+        restart_required=True,
+    ),
+    SettingDefinition(
+        "web_search_api_key",
+        "WEB_SEARCH_API_KEY",
+        "tools",
+        "API key de búsqueda",
+        "secret",
+        "Opcional; nunca se devuelve.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "web_search_timeout_seconds",
+        "WEB_SEARCH_TIMEOUT_SECONDS",
+        "tools",
+        "Timeout de búsqueda (s)",
+        "float",
+        "Tiempo máximo por consulta web.",
+        editable=True,
+        minimum=1,
+        maximum=120,
+    ),
+    SettingDefinition(
+        "web_search_max_results",
+        "WEB_SEARCH_MAX_RESULTS",
+        "tools",
+        "Resultados web",
+        "int",
+        "Cantidad máxima de resultados por consulta.",
+        editable=True,
+        minimum=1,
+        maximum=20,
+    ),
+    SettingDefinition(
+        "openwebui_enabled",
+        "OPENWEBUI_ENABLED",
+        "openwebui",
+        "Integración habilitada",
+        "bool",
+        "Expone la configuración para Open WebUI y permite sincronizarla.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "openwebui_base_url",
+        "OPENWEBUI_BASE_URL",
+        "openwebui",
+        "URL interna",
+        "string",
+        "URL que usa el backend para hablar con Open WebUI dentro de Docker.",
+        editable=True,
+        restart_required=True,
+    ),
+    SettingDefinition(
+        "openwebui_public_url",
+        "OPENWEBUI_PUBLIC_URL",
+        "openwebui",
+        "URL pública",
+        "string",
+        "URL que abre el analista en el navegador.",
+        editable=True,
+        restart_required=True,
+    ),
+    SettingDefinition(
+        "openwebui_openai_base_url",
+        "OPENWEBUI_OPENAI_BASE_URL",
+        "openwebui",
+        "Base OpenAI-compatible",
+        "string",
+        "Endpoint que Open WebUI debe consumir; por defecto el adaptador del backend.",
+        editable=True,
+        restart_required=True,
+    ),
+    SettingDefinition(
+        "openwebui_model",
+        "OPENWEBUI_MODEL",
+        "openwebui",
+        "Modelo visible",
+        "string",
+        "Modelo por defecto en Open WebUI; auto usa OLLAMA_CHAT_MODEL.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "openai_compat_api_key",
+        "OPENAI_COMPAT_API_KEY",
+        "openwebui",
+        "API key del adaptador",
+        "secret",
+        "Bearer opcional para /v1/*; Open WebUI debe usar el mismo valor.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "openwebui_admin_api_key",
+        "OPENWEBUI_ADMIN_API_KEY",
+        "openwebui",
+        "API key de administración",
+        "secret",
+        "Permite aplicar la conexión por API. Nunca se devuelve.",
+        editable=True,
+    ),
+    SettingDefinition(
+        "openwebui_timeout_seconds",
+        "OPENWEBUI_TIMEOUT_SECONDS",
+        "openwebui",
+        "Timeout (s)",
+        "float",
+        "Timeout de las llamadas de sincronización.",
+        editable=True,
+        minimum=1,
+        maximum=120,
+    ),
+    SettingDefinition(
         "storage_root",
         "STORAGE_ROOT",
         "storage",
@@ -454,6 +584,10 @@ REGISTRY: dict[str, SettingDefinition] = {definition.key: definition for definit
 
 def coerce_value(definition: SettingDefinition, raw: Any) -> Any:
     """Validate and normalize a submitted value."""
+    if definition.kind == "secret":
+        if not isinstance(raw, str) or not raw.strip():
+            raise SettingValidationError(f"{definition.label}: no puede quedar vacío.")
+        return SecretStr(raw.strip())
     if definition.kind == "bool":
         if not isinstance(raw, bool):
             raise SettingValidationError(f"{definition.label}: se esperaba true o false.")

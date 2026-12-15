@@ -79,6 +79,22 @@ class Settings(BaseSettings):
     agent_max_history_turns: int = Field(default=10, ge=0, le=50)
     openai_compat_api_key: SecretStr | None = None
 
+    # --- Specialist tools ---
+    web_search_enabled: bool = False
+    web_search_url: str = ""
+    web_search_api_key: SecretStr | None = None
+    web_search_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    web_search_max_results: int = Field(default=5, ge=1, le=20)
+
+    # --- Open WebUI integration ---
+    openwebui_enabled: bool = True
+    openwebui_base_url: str = "http://open-webui:8080"
+    openwebui_public_url: str = "http://localhost:3000"
+    openwebui_openai_base_url: str = "http://backend:8000/v1"
+    openwebui_model: str = "auto"
+    openwebui_admin_api_key: SecretStr | None = None
+    openwebui_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+
     storage_root: Path = PROJECT_ROOT / "storage"
     knowledge_base_root: Path = PROJECT_ROOT / "knowledge-base"
 
@@ -90,12 +106,44 @@ class Settings(BaseSettings):
 
     health_check_timeout_seconds: float = Field(default=3.0, gt=0, le=60)
 
-    @field_validator("qdrant_url", "ollama_base_url")
+    @field_validator(
+        "qdrant_url",
+        "ollama_base_url",
+        "web_search_url",
+        "openwebui_base_url",
+        "openwebui_public_url",
+        "openwebui_openai_base_url",
+    )
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/")
 
-    @field_validator("qdrant_api_key", "openai_compat_api_key", mode="before")
+    @field_validator(
+        "web_search_url",
+        "openwebui_base_url",
+        "openwebui_public_url",
+        "openwebui_openai_base_url",
+    )
+    @classmethod
+    def _validate_http_url(cls, value: str) -> str:
+        if not value:
+            return value
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("La URL debe usar http o https y tener host.")
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("La URL no puede incluir credenciales, query string ni fragmento.")
+        return value
+
+    @field_validator(
+        "qdrant_api_key",
+        "openai_compat_api_key",
+        "web_search_api_key",
+        "openwebui_admin_api_key",
+        mode="before",
+    )
     @classmethod
     def _empty_api_key_is_none(cls, value: str | None) -> str | None:
         if isinstance(value, str) and not value.strip():
@@ -146,6 +194,12 @@ class Settings(BaseSettings):
             port=self.postgres_port,
             database=self.postgres_db,
         ).render_as_string(hide_password=False)
+
+    @property
+    def openwebui_effective_model(self) -> str:
+        if self.openwebui_model.strip().lower() in {"", "auto"}:
+            return self.ollama_chat_model
+        return self.openwebui_model.strip()
 
     @property
     def is_production(self) -> bool:

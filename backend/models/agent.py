@@ -24,6 +24,11 @@ class CustomAgent(Base):
     product: Mapped[str] = mapped_column(String(120), nullable=False)
     aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    tools: Mapped[list[str]] = mapped_column(
+        JSON,
+        nullable=False,
+        server_default=text('\'["get_incident_context", "search_documentation"]\'::json'),
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -31,4 +36,8 @@ class CustomAgent(Base):
 
     def aliases_list(self) -> list[str]:
         value: Any = self.aliases
+        return [str(item) for item in value] if isinstance(value, list) else []
+
+    def tools_list(self) -> list[str]:
+        value: Any = self.tools
         return [str(item) for item in value] if isinstance(value, list) else []
