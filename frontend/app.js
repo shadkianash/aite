@@ -1,5 +1,8 @@
+import { createAgentsController } from "./agents.mjs";
+import { createIncidentsController } from "./incidents.mjs";
 import {
   buildMarkdown,
+  formatBytes,
   formatDuration,
   formatTimestamp,
   formatUptime,
@@ -16,9 +19,11 @@ const HISTORY_LIMIT = 25;
 const HEALTH_INTERVAL_MS = 30000;
 const VIEW_NAMES = {
   consult: "CONSULTA",
+  incidents: "INCIDENTES",
   history: "HISTORIAL",
   system: "SISTEMA",
   settings: "CONFIGURACIÓN",
+  agents: "AGENTES",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -50,7 +55,27 @@ const els = {
   settingsStatus: $("settings-status"),
   settingsSave: $("settings-save-btn"),
   settingsRefresh: $("settings-refresh-btn"),
+  incidentsRefresh: $("incidents-refresh-btn"),
+  incidentForm: $("incident-form"),
+  incidentClient: $("incident-client"),
+  incidentTitle: $("incident-title"),
+  incidentCreate: $("incident-create-btn"),
+  incidentFormError: $("incident-form-error"),
+  incidentList: $("incident-list"),
+  incidentDetail: $("incident-detail"),
+  logModal: $("log-modal"),
+  logModalTitle: $("log-modal-title"),
+  logModalMeta: $("log-modal-meta"),
+  logModalStatus: $("log-modal-status"),
+  logView: $("log-view"),
+  logModalClose: $("log-modal-close"),
+  agentWizard: $("agent-wizard"),
+  agentList: $("agent-list"),
+  agentsRefresh: $("agents-refresh-btn"),
 };
+
+let incidents = null;
+let agents = null;
 
 const state = {
   view: "consult",
@@ -61,6 +86,15 @@ const state = {
   healthTimer: null,
   health: null,
   settings: null,
+  incidents: [],
+  selectedIncidentId: null,
+  incidentDetail: null,
+  incidentAnalysis: null,
+  incidentNotice: null,
+  incidentChat: [],
+  incidentChatMeta: null,
+  incidentChatStatus: null,
+  agents: [],
 };
 
 /* ------------------------------------------------------------- utilities --- */
@@ -133,11 +167,16 @@ function setView(name) {
     else button.removeAttribute("aria-current");
   }
   els.viewName.textContent = VIEW_NAMES[name] || name.toUpperCase();
+  if (name === "incidents") incidents?.loadIncidents();
   if (name === "history") renderHistory();
   if (name === "system") refreshHealth();
   if (name === "settings") {
     refreshHealth();
     loadSettings();
+  }
+  if (name === "agents") {
+    agents?.render();
+    agents?.loadAgents();
   }
 }
 
@@ -796,7 +835,7 @@ const DEPENDENCIES = [
   {
     name: "ollama",
     label: "Ollama",
-    service: "ollama (perfil bundled-ai)",
+    service: "ollama (stack)",
     endpoint: (items) => items.get("ollama_base_url")?.value ?? "—",
   },
 ];
@@ -870,8 +909,117 @@ function isDirty(item, control) {
   return String(value) !== String(item.value ?? "");
 }
 
+function renderOllamaModels(models, status, container) {
+  const current =
+    els.settingsGroups.querySelector('[data-key="ollama_chat_model"]')?.value ?? "";
+  const names = models.map((model) => model.name);
+  const select = el("select", {
+    class: "setting-input ollama-model-select",
+    "aria-label": "Modelo de chat disponible en Ollama",
+  });
+  select.append(el("option", { value: "", text: "Elegir modelo…" }));
+  for (const name of names) {
+    select.append(el("option", { value: name, text: name, selected: name === current }));
+  }
+  select.value = names.includes(current) ? current : "";
+  select.addEventListener("change", () => {
+    if (!select.value) return;
+    const chatModel = els.settingsGroups.querySelector('[data-key="ollama_chat_model"]');
+    if (!chatModel) return;
+    chatModel.value = select.value;
+    chatModel.dispatchEvent(new Event("input", { bubbles: true }));
+    chatModel.dispatchEvent(new Event("change", { bubbles: true }));
+    status.textContent = `Modelo ${select.value} seleccionado. Guardá los cambios para persistirlo.`;
+    status.dataset.tone = "warn";
+  });
+  container.replaceChildren(
+    el("div", { class: "ollama-models" }, [
+      el("span", { class: "ollama-model-label", text: "Modelo de chat" }),
+      select,
+    ]),
+    el("p", {
+      class: "ollama-model-hint",
+      text: "La selección actualiza OLLAMA_CHAT_MODEL; usá Guardar para persistirla.",
+    })
+  );
+}
+
+async function testOllamaConnection(input, button, status, container, panel) {
+  const url = input.value.trim();
+  panel.hidden = false;
+  container.replaceChildren();
+  delete status.dataset.tone;
+  if (!url) {
+    status.textContent = "Ingresá una URL antes de probar.";
+    status.dataset.tone = "bad";
+    return;
+  }
+  button.disabled = true;
+  status.textContent = "Probando conexión…";
+  try {
+    const response = await fetch("/api/v1/settings/ollama/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ base_url: url }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (input.value.trim() !== url) return;
+    if (!response.ok) {
+      status.textContent = parseApiError(payload, response.status);
+      status.dataset.tone = "bad";
+      return;
+    }
+    if (!payload?.ok) {
+      status.textContent = payload?.detail || "No se pudo conectar con Ollama.";
+      status.dataset.tone = "bad";
+      return;
+    }
+    status.textContent = `${payload.detail} (${payload.latency_ms} ms)`;
+    status.dataset.tone = "ok";
+    const models = Array.isArray(payload.models) ? payload.models : [];
+    if (models.length) {
+      renderOllamaModels(models, status, container);
+    } else {
+      container.replaceChildren(
+        el("p", {
+          class: "ollama-model-hint",
+          text: "Descargá un modelo con ollama pull y volvé a probar.",
+        })
+      );
+    }
+  } catch {
+    if (input.value.trim() !== url) return;
+    status.textContent = "No se pudo contactar al backend.";
+    status.dataset.tone = "bad";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function ollamaConnectionControls(input) {
+  const status = el("p", { class: "ollama-status", role: "status", "aria-live": "polite" });
+  const container = el("div", { class: "ollama-models-wrap" });
+  const panel = el("div", { class: "ollama-connection", hidden: true }, [status, container]);
+  const button = el(
+    "button",
+    { class: "btn btn-ghost btn-small", type: "button" },
+    "Probar conexión"
+  );
+  button.addEventListener("click", () =>
+    testOllamaConnection(input, button, status, container, panel)
+  );
+  input.addEventListener("input", () => {
+    panel.hidden = true;
+    status.textContent = "";
+    delete status.dataset.tone;
+    container.replaceChildren();
+  });
+  return { button, panel };
+}
+
 function settingRow(item) {
   const control = controlFor(item);
+  const ollama = item.key === "ollama_base_url" && control ? ollamaConnectionControls(control) : null;
   const readonlyValue = item.secret
     ? item.configured
       ? "definida"
@@ -889,6 +1037,7 @@ function settingRow(item) {
     ]),
     el("div", { class: "setting-control" }, [
       control || el("code", { class: "setting-value", text: readonlyValue }),
+      ollama?.button,
       el("span", { class: `tag tag-${item.source}`, text: SOURCE_LABELS[item.source] || item.source }),
       item.restart_required ? el("span", { class: "tag tag-warn", text: "requiere reinicio" }) : null,
       item.source === "override" && item.editable
@@ -902,6 +1051,7 @@ function settingRow(item) {
             "Restablecer"
           )
         : null,
+      ollama?.panel,
     ]),
   ]);
 
@@ -1106,6 +1256,36 @@ function init() {
   els.refreshHealth.addEventListener("click", refreshHealth);
   els.settingsSave.addEventListener("click", saveSettings);
   els.settingsRefresh.addEventListener("click", loadSettings);
+  agents = createAgentsController({
+    els,
+    state,
+    el,
+    emptyNote,
+    parseApiError,
+    formatTimestamp,
+  });
+  agents.render();
+  incidents = createIncidentsController({
+    els,
+    state,
+    el,
+    emptyNote,
+    statusBadge,
+    bulletList,
+    parseApiError,
+    formatTimestamp,
+    statusLabel,
+    truncate,
+    shortId,
+    formatBytes,
+  });
+  els.incidentsRefresh.addEventListener("click", () => incidents.loadIncidents());
+  els.incidentForm.addEventListener("submit", incidents.createIncident);
+  els.agentsRefresh.addEventListener("click", () => agents.loadAgents());
+  els.logModalClose.addEventListener("click", () => els.logModal.close());
+  els.logModal.addEventListener("click", (event) => {
+    if (event.target === els.logModal) els.logModal.close();
+  });
 
   updateCounter();
   renderEmpty();

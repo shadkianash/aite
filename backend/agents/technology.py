@@ -111,15 +111,23 @@ def _normalize(text: str) -> str:
     return re.sub(r"\s+", " ", lowered).strip()
 
 
-_ALIAS_PATTERNS = {
-    alias: re.compile(rf"(?<![a-z0-9]){re.escape(_normalize(alias))}(?![a-z0-9])")
-    for technology in TECHNOLOGIES
-    for alias in technology.aliases
-}
+def _alias_pattern(alias: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(_normalize(alias))}(?![a-z0-9])")
 
 
 class TechnologyDetector:
     """Rule-based detector; deterministic and independent from the LLM."""
+
+    def __init__(self, extra_technologies: tuple[Technology, ...] = ()) -> None:
+        by_key = {technology.key: technology for technology in TECHNOLOGIES}
+        for technology in extra_technologies:
+            by_key[technology.key] = technology
+        self._technologies = tuple(by_key.values())
+        self._alias_patterns = {
+            alias: _alias_pattern(alias)
+            for technology in self._technologies
+            for alias in technology.aliases
+        }
 
     def detect(self, text: str) -> DetectionResult:
         normalized = _normalize(text)
@@ -127,9 +135,11 @@ class TechnologyDetector:
             return DetectionResult(technology=None)
 
         scored: list[tuple[Technology, tuple[str, ...], int]] = []
-        for technology in TECHNOLOGIES:
+        for technology in self._technologies:
             matched = tuple(
-                alias for alias in technology.aliases if _ALIAS_PATTERNS[alias].search(normalized)
+                alias
+                for alias in technology.aliases
+                if self._alias_patterns[alias].search(normalized)
             )
             if matched:
                 scored.append((technology, matched, max(len(alias) for alias in matched)))

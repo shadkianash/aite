@@ -78,3 +78,52 @@ class AnalysisSnapshot(BaseModel):
     incident_id: uuid.UUID
     created_at: datetime
     payload: dict[str, Any]
+
+
+class IncidentChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class IncidentChatMessageRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    role: str
+    content: str
+    created_at: datetime
+
+
+class IncidentChatHistory(BaseModel):
+    items: list[IncidentChatMessageRead]
+
+
+class IncidentChatMeta(BaseModel):
+    model: str
+    latency_ms: float
+    specialist: str | None = None
+    classification_source: str
+    events_total: int
+    events_included: int
+    context_truncated: bool
+
+
+class IncidentChatResponse(BaseModel):
+    reply: str
+    messages: list[IncidentChatMessageRead]
+    meta: IncidentChatMeta
+
+
+class LogLine(BaseModel):
+    number: int
+    text: str
+    highlighted: bool = False
+
+
+class LogFileContent(BaseModel):
+    file_id: uuid.UUID
+    source: str
+    line: int
+    total_lines: int
+    lines: list[LogLine]
+    truncated_before: bool = False
+    truncated_after: bool = False

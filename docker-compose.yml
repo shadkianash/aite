@@ -51,6 +51,7 @@ x-backend-environment: &backend-environment
   AGENT_MAX_QUERY_CHARS: "${AGENT_MAX_QUERY_CHARS:-8000}"
   AGENT_MAX_CONTEXT_CHARS: "${AGENT_MAX_CONTEXT_CHARS:-12000}"
   AGENT_MAX_HISTORY_TURNS: "${AGENT_MAX_HISTORY_TURNS:-10}"
+  OPENAI_COMPAT_API_KEY: "${OPENAI_COMPAT_API_KEY:-}"
   # --- Storage ---
   STORAGE_ROOT: "/app/storage"
   KNOWLEDGE_BASE_ROOT: "/app/knowledge-base"
@@ -187,16 +188,21 @@ services:
       - no-new-privileges:true
     logging: *default-logging
 
-  # Initial interface. It talks to the bundled Ollama; wiring it to the agent
-  # API is a pending integration task.
+  # Initial interface. It uses the bundled Ollama for embeddings and the
+  # backend's OpenAI-compatible adapter for agent chat.
   open-webui:
-    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:main}
+    image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:slim}
     restart: unless-stopped
     depends_on:
       ollama:
         condition: service_healthy
+      backend:
+        condition: service_healthy
     environment:
       OLLAMA_BASE_URL: "http://ollama:11434"
+      # The adapter keeps prompts, routing and guardrails in the backend.
+      OPENAI_API_BASE_URL: "http://backend:8000/v1"
+      OPENAI_API_KEY: "${OPENAI_COMPAT_API_KEY:-local}"
       WEBUI_NAME: "${WEBUI_NAME:-Technical Support AI}"
       WEBUI_AUTH: "${WEBUI_AUTH:-false}"
       WEBUI_SECRET_KEY: "${WEBUI_SECRET_KEY:-tsa_local_webui_secret_change_me}"

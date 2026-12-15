@@ -23,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.models.base import Base
 
 if TYPE_CHECKING:
+    from backend.models.chat import IncidentChatMessage
     from backend.models.client import Client
     from backend.models.event import IncidentEvent
 
@@ -55,6 +56,9 @@ class Incident(Base):
 
     client: Mapped[Client] = relationship(back_populates="incidents")
     files: Mapped[list[IncidentFile]] = relationship(
+        back_populates="incident", cascade="all, delete-orphan"
+    )
+    chat_messages: Mapped[list[IncidentChatMessage]] = relationship(
         back_populates="incident", cascade="all, delete-orphan"
     )
 

@@ -15,6 +15,8 @@ cybersecurity support platform).
 - Runtime configuration is complete: `backend/core/settings_registry.py` is the
   catalog, overrides persist in PostgreSQL (`app_settings`, migration `0002`) and
   are served by `GET/PATCH /api/v1/settings` + `DELETE /api/v1/settings/{key}`.
+  `POST /api/v1/settings/ollama/test` probes `/api/tags` without persisting; the
+  settings UI uses it to offer a model picker that writes `OLLAMA_CHAT_MODEL`.
   Secrets are never serialized; only `configured` is exposed.
 - Phase 3 (ingestion) is complete: `backend/parsers/` detects format/encoding/
   technology, parses LOG/TXT/CSV/JSON/JSONL/XML/ZIP, normalizes severity and
@@ -27,13 +29,30 @@ cybersecurity support platform).
   approved documents into four Qdrant collections and retrieves with
   product/version/approval filters. Ingestion is CLI-only and requires a
   `.meta.json` sidecar.
-- Phase 6 is partially complete: `POST /incidents/{id}/analyze`, Markdown
-  reports and a bundled Open WebUI service exist. Wiring Open WebUI to the agent
-  API, secret redaction, retention and access control are still pending.
+- Phase 6 is complete: `POST /incidents/{id}/analyze`, Markdown reports, a
+  bundled Open WebUI service, an OpenAI-compatible adapter, persistent incident
+  chat, clickable evidence with a source-line modal and an agent wizard.
+  Hardening (secret redaction, retention, access control/authentication) remains
+  phase 7.
 - `docker compose up -d --build` starts the complete stack with no `.env`:
   PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
   Open WebUI. Every setting has a default in `docker-compose.yml` and is
   mirrored in `.env.example`.
+- The console has an **Incidentes** view: create incident, multi-file/ZIP
+  upload, deterministic analysis, optional Cortex XDR specialist, Markdown
+  report download, persistent chat and clickable evidence that opens the
+  original file at the cited line. Its controller lives in
+  `frontend/incidents.mjs`; `app.js` injects the shared helpers and `els` map.
+- The console has an **Agentes** view (`frontend/agents.mjs`): a 3-step wizard
+  creates config-driven specialist profiles. It never executes generated code;
+  the backend persists `custom_agents` and rebuilds the supervisor in place.
+- Incident chat uses `backend/analysis/chat_context.py` to summarize all
+  normalized events deterministically and include a bounded transcript. The
+  transcript limit is explicit in the response metadata; the summary always
+  covers the whole incident.
+- `POST /v1/chat/completions` is a thin OpenAI-compatible adapter for Open
+  WebUI. Agent logic stays in the supervisor/specialists. Compose points Open
+  WebUI at `http://backend:8000/v1`; the backend healthcheck gates its start.
 - First specialist is Palo Alto Networks Cortex XDR. Its parser is the
   configurable generic parser until real samples arrive. Never invent log
   formats, event IDs or vendor documentation.
@@ -42,12 +61,14 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 160 tests, no services
+.venv/bin/python -m pytest -m "not integration"     # 175 tests, no services
+.venv/bin/python -m pytest                         # 188 tests with services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
-node --check frontend/app.js && node --check frontend/lib/format.mjs
-node --test tests/js/format.test.mjs                 # 8 frontend helper tests
+.venv/bin/python -m backend.parsers.inspect /ruta/muestras/
+node --check frontend/app.js && node --check frontend/incidents.mjs && node --check frontend/agents.mjs && node --check frontend/lib/format.mjs
+node --test tests/js/*.test.mjs                      # 9 frontend helper tests
 docker compose up -d --build                        # no .env required
 docker compose --env-file /dev/null config           # validate defaults without .env
 docker compose exec backend alembic upgrade head
@@ -76,6 +97,11 @@ docker compose exec backend alembic upgrade head
   styles in `styles.css` and avoid inline `style=` attributes.
 - `frontend/app.js` must only reference element ids that exist in `index.html`;
   `tests/test_ui.py` enforces it by parsing `$("...")` calls.
+- Analysis evidence, timeline entries and correlation events expose `file_id`.
+  Keep it: the UI uses it to open the exact uploaded file (including ZIP
+  members) at the cited line.
+- FastAPI 204 endpoints must declare `response_class=Response` and return
+  `Response(status_code=204)`; otherwise FastAPI rejects the route at import.
 - Spanish for user-facing docs (README, knowledge-base); English for code,
   docstrings and commits.
 
@@ -123,9 +149,18 @@ docker compose exec backend alembic upgrade head
 - Compose ships local defaults for `POSTGRES_PASSWORD` and `WEBUI_SECRET_KEY`.
   Changing the password over an existing `postgres_data` volume breaks auth;
   reuse the original value or recreate the volume.
+- Open WebUI defaults to `ghcr.io/open-webui/open-webui:slim` (~222 MB
+  compressed) instead of `:main` (~1.5 GB). The slim image has no bundled
+  embedding models; keep `RAG_EMBEDDING_ENGINE=ollama`.
 - Open WebUI runs with `WEBUI_AUTH=false`, Ollama embeddings and Hugging Face
   offline flags. Do not switch it back to the default sentence-transformers
-  engine: it downloads models from the Internet on first start.
+  engine: it downloads models from the Internet on first start. Its OpenAI
+  connection is preconfigured through `OPENAI_API_BASE_URL`; if the UI version
+  ignores that variable, add the connection manually in Admin → Connections.
+- `OLLAMA_BASE_URL`, `QDRANT_URL`, `QDRANT_TIMEOUT_SECONDS` and
+  `QDRANT_PREFER_GRPC` are editable in the console but require a backend
+  restart; overrides are persisted in PostgreSQL and applied on startup.
+  `POSTGRES_*`, ports and storage remain environment-only.
 - `tests/test_docker_compose.py` enforces that compose lists every service,
   declares every `Settings` field, has no `${VAR:?}` required values and that
   `.env.example` documents every interpolated variable. Update both files
@@ -133,6 +168,9 @@ docker compose exec backend alembic upgrade head
 - The model puller retries `OLLAMA_PULL_RETRIES` times (default 3) and exits
   non-zero on failure without blocking the API. `docker compose run --rm
   ollama-models` re-runs it.
+- Default chat model is `llama3.1:8b` (~4.7 GB). For a lighter first run,
+  `OLLAMA_CHAT_MODEL=llama3.2:3b` (~2 GB) trades some diagnostic quality for
+  download size.
 - Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
   at import time if it is missing.
 - `backend/core/files.py` is the only place that validates names, sizes and
@@ -163,3 +201,22 @@ docker compose exec backend alembic upgrade head
   meaningful without a real model.
 - Report content is generated only from the stored analysis payload; do not add
   procedures or causes that are not in the evidence or the specialist report.
+- Chat context is deterministic: stats and file summaries cover every event;
+  only the transcript is bounded by `AGENT_MAX_CONTEXT_CHARS`. Never claim the
+  LLM saw events that were truncated.
+- The latest analysis stores `diagnosis.specialist`; incident chat reuses it
+  when that specialist still exists, so the conversation stays with the agent
+  that produced the diagnosis. Falls back to the detected log technology.
+- Custom agent profiles are loaded at startup and rebuilt after create/delete.
+  A DB failure during startup is tolerated (the API still starts); migrations
+  must run before the feature is usable.
+- When several technologies match, the supervisor prefers a candidate with an
+  implemented specialist over a static but unimplemented one.
+- `GET /incidents/{id}/files/{file_id}/content` reads a window around a line and
+  supports ZIP members through `read_archive_member()`. It validates that the
+  `source` belongs to the incident before reading.
+- `OPENAI_COMPAT_API_KEY` is optional; when set, `/v1/*` requires a Bearer token.
+  It is a `SecretStr` and must never be serialized.
+- `python -m backend.parsers.inspect` is the only sanctioned way to inspect
+  real samples; it reports what the parser found and does not invent vendor
+  formats or event IDs.

@@ -8,6 +8,13 @@ export const STATUS_LABELS = {
   insufficient_information: "Información insuficiente",
   unsupported: "No soportado",
   failed: "Fallido",
+  open: "Abierto",
+  analyzing: "Analizando",
+  analyzed: "Analizado",
+  closed: "Cerrado",
+  stored: "Almacenado",
+  parsed: "Procesado",
+  error: "Error",
 };
 
 export const STATUS_TONES = {
@@ -15,6 +22,13 @@ export const STATUS_TONES = {
   insufficient_information: "warn",
   unsupported: "idle",
   failed: "bad",
+  open: "warn",
+  analyzing: "warn",
+  analyzed: "ok",
+  closed: "idle",
+  stored: "idle",
+  parsed: "ok",
+  error: "bad",
 };
 
 export function statusLabel(status) {
@@ -30,6 +44,20 @@ export function formatDuration(ms) {
   if (!Number.isFinite(value) || value < 0) return "—";
   if (value < 1000) return `${Math.round(value)} ms`;
   return `${(value / 1000).toFixed(1).replace(".", ",")} s`;
+}
+
+export function formatBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let size = bytes / 1024;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return `${size.toFixed(size >= 10 ? 0 : 1).replace(".", ",")} ${units[index]}`;
 }
 
 export function formatUptime(seconds) {

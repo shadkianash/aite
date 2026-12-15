@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   buildMarkdown,
+  formatBytes,
   formatDuration,
   formatUptime,
   parseApiError,
@@ -133,6 +134,13 @@ test("status helpers map every backend status", () => {
   assert.equal(statusTone("insufficient_information"), "warn");
   assert.equal(statusTone("failed"), "bad");
   assert.equal(statusTone("otro"), "idle");
+});
+
+test("formatBytes scales units", () => {
+  assert.equal(formatBytes(0), "0 B");
+  assert.equal(formatBytes(2048), "2,0 KB");
+  assert.equal(formatBytes(5 * 1024 * 1024), "5,0 MB");
+  assert.equal(formatBytes(undefined), "—");
 });
 
 test("formatDuration uses milliseconds and seconds", () => {

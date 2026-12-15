@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,7 @@ from backend.analysis.event_extractor import EventView
 @dataclass(frozen=True, slots=True)
 class TimelineEntry:
     timestamp: datetime | None
+    file_id: uuid.UUID
     source_name: str
     line_number: int
     severity: str
@@ -34,6 +36,7 @@ def build_timeline(events: list[EventView]) -> list[TimelineEntry]:
     return [
         TimelineEntry(
             timestamp=event.timestamp,
+            file_id=event.file_id,
             source_name=event.source_name,
             line_number=event.line_number,
             severity=event.severity,

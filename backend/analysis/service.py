@@ -48,6 +48,7 @@ def _iso(value: datetime | None) -> str | None:
 
 def event_ref(event: EventView) -> dict[str, Any]:
     return {
+        "file_id": str(event.file_id),
         "source": event.source_name,
         "line": event.line_number,
         "timestamp": _iso(event.timestamp),
@@ -81,6 +82,7 @@ def assemble_payload(
     documentation: list[dict[str, Any]] | None = None,
     agent_report: dict[str, Any] | None = None,
     agent_message: str | None = None,
+    agent_specialist: str | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     start, end = time_range(events)
@@ -179,6 +181,7 @@ def assemble_payload(
         "timeline": [
             {
                 "timestamp": _iso(entry.timestamp),
+                "file_id": str(entry.file_id),
                 "source": entry.source_name,
                 "line": entry.line_number,
                 "severity": entry.severity,
@@ -203,6 +206,7 @@ def assemble_payload(
         "documentation": documentation or [],
         "diagnosis": {
             "message": agent_message,
+            "specialist": agent_specialist,
             "hypotheses": hypotheses,
             "validation_steps": validation_steps,
         },
@@ -264,18 +268,20 @@ async def build_analysis(
 
     agent_report: dict[str, Any] | None = None
     agent_message: str | None = None
+    agent_specialist: str | None = None
     if options.include_agent and supervisor is not None:
         try:
             outcome = await supervisor.handle(
                 SupervisorRequest(
                     query=build_query(incident, events),
                     incident_id=str(incident.id),
-                    client_id=client_name,
+                    client_id=str(incident.client_id),
                     attachments=tuple(file.original_filename for file in files),
                 )
             )
             agent_report = outcome.report
             agent_message = outcome.message
+            agent_specialist = outcome.specialist
             warnings.extend(outcome.warnings)
         except (OllamaUnavailableError, OllamaResponseError) as exc:
             warnings.append(f"El especialista no pudo ejecutarse: {type(exc).__name__}.")
@@ -289,6 +295,7 @@ async def build_analysis(
         documentation=documentation,
         agent_report=agent_report,
         agent_message=agent_message,
+        agent_specialist=agent_specialist,
         warnings=warnings,
     )
 

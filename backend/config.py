@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     agent_max_query_chars: int = Field(default=8000, ge=100)
     agent_max_context_chars: int = Field(default=12000, ge=1000)
     agent_max_history_turns: int = Field(default=10, ge=0, le=50)
+    openai_compat_api_key: SecretStr | None = None
 
     storage_root: Path = PROJECT_ROOT / "storage"
     knowledge_base_root: Path = PROJECT_ROOT / "knowledge-base"
@@ -94,7 +95,7 @@ class Settings(BaseSettings):
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/")
 
-    @field_validator("qdrant_api_key", mode="before")
+    @field_validator("qdrant_api_key", "openai_compat_api_key", mode="before")
     @classmethod
     def _empty_api_key_is_none(cls, value: str | None) -> str | None:
         if isinstance(value, str) and not value.strip():
