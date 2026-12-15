@@ -48,6 +48,7 @@ def _iso(value: datetime | None) -> str | None:
 
 def event_ref(event: EventView) -> dict[str, Any]:
     return {
+        "file_id": str(event.file_id),
         "source": event.source_name,
         "line": event.line_number,
         "timestamp": _iso(event.timestamp),
@@ -179,6 +180,7 @@ def assemble_payload(
         "timeline": [
             {
                 "timestamp": _iso(entry.timestamp),
+                "file_id": str(entry.file_id),
                 "source": entry.source_name,
                 "line": entry.line_number,
                 "severity": entry.severity,
@@ -270,7 +272,7 @@ async def build_analysis(
                 SupervisorRequest(
                     query=build_query(incident, events),
                     incident_id=str(incident.id),
-                    client_id=client_name,
+                    client_id=str(incident.client_id),
                     attachments=tuple(file.original_filename for file in files),
                 )
             )

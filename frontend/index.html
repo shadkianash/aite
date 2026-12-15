@@ -35,6 +35,9 @@
         <button class="rail-btn" type="button" data-view="settings" aria-label="Configuración" title="Configuración">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
         </button>
+        <button class="rail-btn" type="button" data-view="agents" aria-label="Agentes" title="Agentes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="3"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/><path d="M19 4v4M17 6h4"/></svg>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -201,6 +204,31 @@
             </ul>
           </section>
         </section>
+        <section class="view" id="view-agents" aria-labelledby="agents-title" hidden>
+          <div class="view-head">
+            <div>
+              <p class="eyebrow">Especialistas</p>
+              <h1 id="agents-title">Generar nuevo agente</h1>
+            </div>
+            <button type="button" class="btn btn-quiet" id="agents-refresh-btn">Actualizar</button>
+          </div>
+          <p class="lede">
+            El wizard crea un especialista configurable, sin ejecutar código generado. El
+            agente usa el mismo flujo controlado, herramientas y reglas de evidencia que
+            Cortex XDR. El parser seguirá siendo genérico hasta contar con muestras reales.
+          </p>
+          <div class="agents-grid">
+            <section class="panel agent-wizard-panel">
+              <h2>Wizard de creación</h2>
+              <div id="agent-wizard" aria-live="polite"></div>
+            </section>
+            <section class="panel">
+              <h2>Agentes disponibles</h2>
+              <div id="agent-list"></div>
+            </section>
+          </div>
+        </section>
+
         <section class="view" id="view-settings" aria-labelledby="settings-title" hidden>
           <div class="view-head">
             <div>
@@ -235,6 +263,19 @@
       </footer>
     </div>
   </div>
+
+  <dialog id="log-modal" class="log-modal" aria-labelledby="log-modal-title">
+    <div class="log-modal-head">
+      <div>
+        <p class="eyebrow">Evidencia en el archivo original</p>
+        <h2 id="log-modal-title">Log</h2>
+        <p class="log-modal-meta" id="log-modal-meta"></p>
+      </div>
+      <button type="button" class="btn btn-quiet" id="log-modal-close">Cerrar</button>
+    </div>
+    <p class="settings-status" id="log-modal-status" role="status"></p>
+    <div class="log-view" id="log-view" tabindex="0" aria-label="Contenido del archivo de log"></div>
+  </dialog>
 
   <script type="module" src="./app.js"></script>
 </body>

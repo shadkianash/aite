@@ -16,8 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from backend.agents.registry import build_specialists
 from backend.agents.supervisor import Supervisor
 from backend.api.agent import router as agent_router
+from backend.api.agents import router as agents_router
+from backend.api.chat import router as chat_router
 from backend.api.health import router as health_router
 from backend.api.incidents import router as incidents_router
+from backend.api.openai import router as openai_router
 from backend.api.reports import router as reports_router
 from backend.api.settings import router as settings_router
 from backend.api.uploads import router as uploads_router
@@ -76,7 +79,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.health_service = build_health_service(
         settings, database=database, qdrant=qdrant, ollama=ollama
     )
-    specialists = build_specialists(settings=settings, llm=ollama, database=database)
+    specialists = await build_specialists(settings=settings, llm=ollama, database=database)
     app.state.specialists = specialists
     app.state.supervisor = Supervisor(settings=settings, llm=ollama, specialists=specialists)
     app.state.started_at = time.monotonic()
@@ -135,7 +138,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(health_router)
+    app.include_router(openai_router)
     app.include_router(agent_router)
+    app.include_router(agents_router)
+    app.include_router(chat_router)
     app.include_router(incidents_router)
     app.include_router(uploads_router)
     app.include_router(reports_router)

@@ -15,7 +15,7 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from backend.agents.base_agent import BaseSpecialist, SpecialistRequest
-from backend.agents.technology import TechnologyDetector, classify_technology_with_llm
+from backend.agents.technology import Technology, TechnologyDetector, classify_technology_with_llm
 from backend.config import Settings
 from backend.core.clients.ollama import OllamaClient
 
@@ -31,6 +31,9 @@ class SupervisorRequest:
     client_id: str | None = None
     attachments: tuple[str, ...] = ()
     history: tuple[dict[str, str], ...] = ()
+    context: str = ""
+    mode: Literal["diagnose", "chat"] = "diagnose"
+    technology_hint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,9 @@ class SupervisorState(TypedDict, total=False):
     client_id: str | None
     attachments: list[str]
     history: list[dict[str, str]]
+    context: str
+    mode: Literal["diagnose", "chat"]
+    technology_hint: str | None
     technology: str | None
     technology_label: str | None
     classification_source: str
@@ -75,8 +81,21 @@ class Supervisor:
         self._settings = settings
         self._llm = llm
         self._specialists = dict(specialists)
-        self._detector = TechnologyDetector()
+        self._detector = TechnologyDetector(self._custom_technologies())
         self._graph = self._build_graph()
+
+    def _custom_technologies(self) -> tuple[Technology, ...]:
+        return tuple(
+            Technology(
+                key=specialist.key,
+                label=specialist.label,
+                vendor=specialist.vendor,
+                product=specialist.product,
+                aliases=specialist.aliases,
+            )
+            for specialist in self._specialists.values()
+            if specialist.aliases
+        )
 
     @property
     def supported_technologies(self) -> list[str]:
@@ -86,6 +105,7 @@ class Supervisor:
         graph = StateGraph(SupervisorState)
         graph.add_node("classify", self._classify)
         graph.add_node("run_specialist", self._run_specialist)
+        graph.add_node("run_specialist_chat", self._run_specialist_chat)
         graph.add_node("unsupported", self._unsupported)
         graph.add_node("consolidate", self._consolidate)
 
@@ -93,9 +113,14 @@ class Supervisor:
         graph.add_conditional_edges(
             "classify",
             self._route,
-            {"specialist": "run_specialist", "unsupported": "unsupported"},
+            {
+                "specialist": "run_specialist",
+                "chat": "run_specialist_chat",
+                "unsupported": "unsupported",
+            },
         )
         graph.add_edge("run_specialist", "consolidate")
+        graph.add_edge("run_specialist_chat", "consolidate")
         graph.add_edge("unsupported", "consolidate")
         graph.add_edge("consolidate", END)
         return graph.compile()
@@ -108,6 +133,9 @@ class Supervisor:
             "client_id": request.client_id,
             "attachments": list(request.attachments),
             "history": [dict(turn) for turn in request.history],
+            "context": request.context,
+            "mode": request.mode,
+            "technology_hint": request.technology_hint,
             "model": self._settings.ollama_chat_model,
             "warnings": [],
         }
@@ -126,8 +154,18 @@ class Supervisor:
         )
 
     async def _classify(self, state: SupervisorState) -> SupervisorState:
-        detection = self._detector.detect(state["query"])
         warnings = list(state.get("warnings") or [])
+        hint = state.get("technology_hint")
+        if hint and hint in self._specialists:
+            specialist = self._specialists[hint]
+            return {
+                "technology": hint,
+                "technology_label": specialist.label,
+                "classification_source": "incident",
+                "warnings": warnings,
+            }
+
+        detection = self._detector.detect(state["query"])
 
         if detection.technology is None and self._settings.agent_llm_classification_fallback:
             detection = await classify_technology_with_llm(
@@ -136,7 +174,18 @@ class Supervisor:
                 model=self._settings.ollama_chat_model,
             )
 
-        if detection.technology is None:
+        selected = detection.technology
+        if selected is not None and selected.key not in self._specialists:
+            selected = next(
+                (
+                    candidate
+                    for candidate in detection.candidates
+                    if candidate.key in self._specialists
+                ),
+                selected,
+            )
+
+        if selected is None:
             return {
                 "technology": None,
                 "technology_label": None,
@@ -148,24 +197,24 @@ class Supervisor:
             others = ", ".join(
                 candidate.label
                 for candidate in detection.candidates
-                if candidate.key != detection.technology.key
+                if candidate.key != selected.key
             )
             warnings.append(
                 "La consulta menciona varias tecnologías; se priorizó "
-                f"{detection.technology.label} por sobre {others}."
+                f"{selected.label} por sobre {others}."
             )
 
         return {
-            "technology": detection.technology.key,
-            "technology_label": detection.technology.label,
+            "technology": selected.key,
+            "technology_label": selected.label,
             "classification_source": detection.source,
             "warnings": warnings,
         }
 
-    def _route(self, state: SupervisorState) -> Literal["specialist", "unsupported"]:
+    def _route(self, state: SupervisorState) -> Literal["specialist", "chat", "unsupported"]:
         technology = state.get("technology")
         if technology and technology in self._specialists:
-            return "specialist"
+            return "chat" if state.get("mode") == "chat" else "specialist"
         return "unsupported"
 
     async def _run_specialist(self, state: SupervisorState) -> SupervisorState:
@@ -181,6 +230,7 @@ class Supervisor:
                 client_id=state.get("client_id"),
                 attachments=tuple(state.get("attachments") or ()),
                 history=tuple(state.get("history") or ()),
+                context=state.get("context") or "",
             )
         )
         warnings = list(state.get("warnings") or [])
@@ -210,6 +260,31 @@ class Supervisor:
             "message": result.report.summary,
             "warnings": warnings,
             "model": result.model,
+        }
+
+    async def _run_specialist_chat(self, state: SupervisorState) -> SupervisorState:
+        technology = state.get("technology")
+        specialist = self._specialists.get(technology or "")
+        if specialist is None:  # defensive: routing already guarantees this
+            return await self._unsupported(state)
+
+        message = await specialist.chat(
+            SpecialistRequest(
+                query=state["query"],
+                incident_id=state.get("incident_id"),
+                client_id=state.get("client_id"),
+                attachments=tuple(state.get("attachments") or ()),
+                history=tuple(state.get("history") or ()),
+                context=state.get("context") or "",
+            )
+        )
+        return {
+            "status": "completed",
+            "specialist": specialist.key,
+            "report": None,
+            "message": message.strip(),
+            "warnings": list(state.get("warnings") or []),
+            "model": self._settings.ollama_chat_model,
         }
 
     async def _unsupported(self, state: SupervisorState) -> SupervisorState:

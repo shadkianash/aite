@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
@@ -12,9 +13,11 @@ from sqlalchemy.orm import selectinload
 
 from backend.analysis.service import AnalysisOptions, build_analysis
 from backend.core.db import get_session
+from backend.core.files import FileValidationError, read_archive_member
 from backend.models.client import Client
 from backend.models.event import IncidentAnalysis, IncidentEvent
-from backend.models.incident import Incident
+from backend.models.incident import Incident, IncidentFile
+from backend.parsers import detector
 from backend.schemas.incident import (
     AnalysisSnapshot,
     AnalyzeRequest,
@@ -23,6 +26,8 @@ from backend.schemas.incident import (
     IncidentFileRead,
     IncidentList,
     IncidentRead,
+    LogFileContent,
+    LogLine,
 )
 
 router = APIRouter(prefix="/api/v1/incidents", tags=["incidents"])
@@ -223,3 +228,89 @@ async def list_events(
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get(
+    "/{incident_id}/files/{file_id}/content",
+    response_model=LogFileContent,
+    summary="Contenido de un archivo de log alrededor de una línea",
+    description=(
+        "Devuelve una ventana del archivo original (incluidos miembros de ZIP) "
+        "con números de línea. El archivo debe pertenecer al incidente y la "
+        "fuente debe existir entre sus eventos normalizados."
+    ),
+)
+async def get_file_content(
+    incident_id: uuid.UUID,
+    file_id: uuid.UUID,
+    request: Request,
+    source: str = Query(min_length=1, max_length=500),
+    line: int = Query(ge=1),
+    radius: int = Query(default=80, ge=10, le=500),
+    session: AsyncSession = Depends(get_session),
+) -> LogFileContent:
+    incident, _ = await _load(session, incident_id)
+    incident_file = await session.get(IncidentFile, file_id)
+    if incident_file is None or incident_file.incident_id != incident.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Archivo no encontrado.")
+    exists = await session.scalar(
+        select(IncidentEvent.id)
+        .where(
+            IncidentEvent.file_id == incident_file.id,
+            IncidentEvent.source_name == source,
+        )
+        .limit(1)
+    )
+    if exists is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="La fuente indicada no pertenece a este archivo.",
+        )
+
+    settings = request.app.state.settings
+    storage_root = Path(settings.storage_root).resolve()
+    stored = (storage_root / incident_file.stored_path).resolve()
+    if not stored.is_relative_to(storage_root):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Archivo no disponible.")
+    try:
+        data = stored.read_bytes()
+    except OSError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Archivo no disponible."
+        ) from None
+
+    prefix = f"{incident_file.original_filename}!"
+    if source.startswith(prefix):
+        member_name = source[len(prefix) :]
+        try:
+            data = read_archive_member(
+                data,
+                member_name,
+                max_bytes=settings.upload_max_file_size_mb * 1024 * 1024,
+                max_compression_ratio=settings.archive_max_compression_ratio,
+            )
+        except FileValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    encoding = detector.detect_encoding(data[:65536])
+    lines = detector.decode_bytes(data, encoding).splitlines()
+    total = len(lines)
+    if line > total:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="La línea solicitada no existe en el archivo.",
+        )
+    start = max(1, line - radius)
+    end = min(total, line + radius)
+    return LogFileContent(
+        file_id=incident_file.id,
+        source=source,
+        line=line,
+        total_lines=total,
+        lines=[
+            LogLine(number=number, text=lines[number - 1], highlighted=number == line)
+            for number in range(start, end + 1)
+        ],
+        truncated_before=start > 1,
+        truncated_after=end < total,
+    )

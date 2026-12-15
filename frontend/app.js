@@ -1,3 +1,4 @@
+import { createAgentsController } from "./agents.mjs";
 import { createIncidentsController } from "./incidents.mjs";
 import {
   buildMarkdown,
@@ -22,6 +23,7 @@ const VIEW_NAMES = {
   history: "HISTORIAL",
   system: "SISTEMA",
   settings: "CONFIGURACIÓN",
+  agents: "AGENTES",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -61,9 +63,19 @@ const els = {
   incidentFormError: $("incident-form-error"),
   incidentList: $("incident-list"),
   incidentDetail: $("incident-detail"),
+  logModal: $("log-modal"),
+  logModalTitle: $("log-modal-title"),
+  logModalMeta: $("log-modal-meta"),
+  logModalStatus: $("log-modal-status"),
+  logView: $("log-view"),
+  logModalClose: $("log-modal-close"),
+  agentWizard: $("agent-wizard"),
+  agentList: $("agent-list"),
+  agentsRefresh: $("agents-refresh-btn"),
 };
 
 let incidents = null;
+let agents = null;
 
 const state = {
   view: "consult",
@@ -79,6 +91,10 @@ const state = {
   incidentDetail: null,
   incidentAnalysis: null,
   incidentNotice: null,
+  incidentChat: [],
+  incidentChatMeta: null,
+  incidentChatStatus: null,
+  agents: [],
 };
 
 /* ------------------------------------------------------------- utilities --- */
@@ -157,6 +173,10 @@ function setView(name) {
   if (name === "settings") {
     refreshHealth();
     loadSettings();
+  }
+  if (name === "agents") {
+    agents?.render();
+    agents?.loadAgents();
   }
 }
 
@@ -1236,6 +1256,15 @@ function init() {
   els.refreshHealth.addEventListener("click", refreshHealth);
   els.settingsSave.addEventListener("click", saveSettings);
   els.settingsRefresh.addEventListener("click", loadSettings);
+  agents = createAgentsController({
+    els,
+    state,
+    el,
+    emptyNote,
+    parseApiError,
+    formatTimestamp,
+  });
+  agents.render();
   incidents = createIncidentsController({
     els,
     state,
@@ -1252,6 +1281,11 @@ function init() {
   });
   els.incidentsRefresh.addEventListener("click", () => incidents.loadIncidents());
   els.incidentForm.addEventListener("submit", incidents.createIncident);
+  els.agentsRefresh.addEventListener("click", () => agents.loadAgents());
+  els.logModalClose.addEventListener("click", () => els.logModal.close());
+  els.logModal.addEventListener("click", (event) => {
+    if (event.target === els.logModal) els.logModal.close();
+  });
 
   updateCounter();
   renderEmpty();

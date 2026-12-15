@@ -4,13 +4,13 @@ Plataforma local de asistencia técnica basada en IA para equipos de soporte de
 soluciones de ciberseguridad. El primer especialista será **Palo Alto Networks
 Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
 
-> **Estado: Fase 2 (agente básico) completada, con consola web.**
-> Fase 1: estructura, configuración, API base, PostgreSQL/Qdrant/Ollama,
-> migraciones y health check.
-> Fase 2: coordinador LangGraph, especialista Cortex XDR, salida estructurada con
-> reparación, endpoint `POST /api/v1/agent/query` y consola web en `/ui`.
-> Parsers, análisis, RAG e informes llegan en las fases 3 a 6
-> (ver [Roadmap](#roadmap)).
+> **Estado: Fase 6 completada, con chat de incidente, navegación a la línea del log
+> y wizard de agentes.**
+> Fases 1-6: scaffolding, agente coordinador LangGraph, especialista Cortex XDR,
+> ingesta multiarchivo/ZIP, análisis y correlación, RAG, informes descargables,
+> consola web, chat persistente por incidente y adaptador OpenAI-compatible para
+> Open WebUI. La validación con muestras reales de Cortex XDR sigue pendiente de
+> que el equipo de soporte las provea (ver [Roadmap](#roadmap)).
 
 ---
 
@@ -57,7 +57,7 @@ POST /incidents/{id}/analyze
    incident_analyses (snapshot JSON)  ->  GET /report (Markdown)
 ```
 
-Flujo del agente (Fase 2):
+Flujo del agente de diagnóstico:
 
 ```
 POST /api/v1/agent/query
@@ -77,6 +77,21 @@ POST /api/v1/agent/query
    respuesta JSON con informe de 10 secciones
 ```
 
+Flujo de chat por incidente:
+
+```
+POST /api/v1/incidents/{id}/chat
+        |
+   [contexto determinista]  resumen de TODOS los eventos + análisis previo
+        |                    (la transcripción se acota por AGENT_MAX_CONTEXT_CHARS
+        |                     y se informa cuántos eventos quedaron fuera)
+   [supervisor]             ruteo por la tecnología detectada en los archivos
+        |
+   [especialista.chat]      respuesta conversacional con las mismas reglas de evidencia
+        |
+   incident_chat_messages   historial persistente en PostgreSQL
+```
+
 Decisiones relevantes:
 
 - **Ruteo determinista**: el modelo no elige el siguiente nodo ni las
@@ -93,9 +108,11 @@ Decisiones relevantes:
   metadatos y colecciones separadas por tipo de conocimiento.
 - **Ollama** y **Open WebUI** se incluyen en el stack por defecto. Se puede
   apuntar `OLLAMA_BASE_URL` a una instancia externa si ya existe una.
-- Open WebUI usa el Ollama incluido para chat y embeddings; la integración con
-  el endpoint del agente sigue pendiente.
-- El backend es independiente de Open WebUI; la interfaz consume la API REST.
+- Open WebUI puede conectarse al backend por el adaptador
+  `/v1/chat/completions` (API compatible con OpenAI) y usar el Ollama incluido
+  para embeddings. La lógica del agente vive solo en el backend.
+- El backend es independiente de Open WebUI; la consola propia y Open WebUI
+  consumen la misma API REST.
 
 ## 2. Estructura del repositorio
 
@@ -108,6 +125,7 @@ Decisiones relevantes:
 ├── .env.example                # plantilla de configuración
 ├── requirements.txt            # dependencias de ejecución (pinneadas)
 ├── requirements-dev.txt        # dependencias de desarrollo y test
+├── .github/workflows/ci.yml    # lint, migraciones, pytest y tests JS
 ├── pyproject.toml              # configuración de pytest y ruff
 ├── frontend/                   # consola web (estática, sin build)
 │   ├── index.html              # shell de la SPA
@@ -120,6 +138,9 @@ Decisiones relevantes:
 │   ├── api/
 │   │   ├── health.py           # GET /health, GET /health/live
 │   │   ├── agent.py            # POST /api/v1/agent/query
+│   │   ├── agents.py           # wizard: perfiles de especialistas
+│   │   ├── chat.py             # chat persistente por incidente
+│   │   ├── openai.py           # /v1/chat/completions para Open WebUI
 │   │   ├── incidents.py        # CRUD de incidentes, análisis y eventos
 │   │   ├── uploads.py          # POST /incidents/{id}/upload
 │   │   ├── reports.py          # GET /incidents/{id}/report
@@ -132,10 +153,11 @@ Decisiones relevantes:
 │   │   └── clients/
 │   │       ├── qdrant.py       # wrapper async de Qdrant
 │   │       └── ollama.py       # cliente async de Ollama
-│   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos
+│   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos, chat, agentes
 │   ├── schemas/                # modelos Pydantic (API, ingesta, informe)
-│   ├── migrations/             # Alembic (revisiones 0001-0003)
+│   ├── migrations/             # Alembic (revisiones 0001-0004)
 │   ├── agents/
+│   │   ├── configurable.py     # especialista dirigido por perfil del wizard
 │   │   ├── supervisor.py       # coordinador LangGraph (clasificar, rutear, consolidar)
 │   │   ├── base_agent.py       # grafo base del especialista (prepare/generate/validate/repair)
 │   │   ├── technology.py       # catálogo y detección de tecnología
@@ -273,6 +295,15 @@ La consola propia (`/ui`) es independiente de Open WebUI y cubre el flujo comple
    “Ejecutar especialista (Ollama)” agrega el diagnóstico del LLM.
 4. Revisar resumen, hechos, evidencias, cronología, correlaciones, documentación
    e hipótesis; descargar el informe Markdown con **Descargar informe**.
+5. Hacer clic en cualquier evidencia, evento de la cronología o correlación para
+   abrir el archivo original en un modal, saltar a la línea citada y verla
+   resaltada. Funciona también con miembros de ZIP.
+6. Usar **Chat con el especialista** para seguir preguntando sobre el incidente.
+   El agente recibe un resumen calculado sobre todos los eventos, el análisis
+   previo y el historial persistente.
+7. En **Agentes**, recorrer el wizard para crear un especialista configurable
+   (identidad, aliases e instrucciones). El wizard no ejecuta código generado:
+   persiste un perfil y el supervisor lo carga en caliente.
 
 **Configuración** permite editar en caliente modelos, temperatura, contexto,
 límites del agente y de carga. URL de Ollama, URL/timeout de Qdrant y preferencia
@@ -408,6 +439,15 @@ pulsar **Guardar cambios** para persistirlo.
 | POST | `/api/v1/incidents/{id}/analyze` | análisis determinista + RAG + especialista opcional |
 | GET | `/api/v1/incidents/{id}/analysis` | último snapshot de análisis |
 | GET | `/api/v1/incidents/{id}/report` | informe Markdown descargable |
+| GET | `/api/v1/incidents/{id}/chat` | historial de chat persistente |
+| POST | `/api/v1/incidents/{id}/chat` | consulta al especialista con contexto de todos los logs |
+| DELETE | `/api/v1/incidents/{id}/chat` | borra el historial de chat |
+| GET | `/api/v1/incidents/{id}/files/{file_id}/content` | ventana del archivo original alrededor de una línea |
+| GET | `/api/v1/agents` | catálogo de especialistas incluidos y configurados |
+| POST | `/api/v1/agents` | crea un especialista configurable |
+| DELETE | `/api/v1/agents/{key}` | elimina un especialista configurable |
+| GET | `/v1/models` | modelos disponibles para Open WebUI |
+| POST | `/v1/chat/completions` | adaptador OpenAI-compatible para Open WebUI |
 | GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
 | PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
 | POST | `/api/v1/settings/ollama/test` | prueba la URL de Ollama y lista sus modelos |
@@ -429,6 +469,7 @@ validación devuelven 413/415/422 con un mensaje explícito y sin detalles inter
 | Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
 | Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
 | Configuración | parámetros por componente, edición en caliente o con reinicio, prueba de conexión y selección de modelo de Ollama, reset y estado de PostgreSQL/Qdrant/Ollama |
+| Agentes | wizard de identidad, aliases e instrucciones; catálogo y eliminación de agentes configurables |
 
 Detalles funcionales:
 
@@ -529,6 +570,38 @@ docker compose exec backend python -m backend.knowledge.ingestion
 
 Ver `knowledge-base/README.md` para el formato de metadatos.
 
+### Open WebUI
+
+El backend expone un adaptador OpenAI-compatible sin duplicar prompts ni
+herramientas. `docker-compose.yml` preconfigura Open WebUI con
+`OPENAI_API_BASE_URL=http://backend:8000/v1` y espera a que el backend esté
+saludable. Si tu versión de Open WebUI ignora esa variable, agregá la conexión
+manualmente:
+
+- **Base URL**: `http://backend:8000/v1` si Open WebUI corre en el mismo
+  `docker-compose`; `http://localhost:8000/v1` desde el host.
+- **API key**: cualquier valor si `OPENAI_COMPAT_API_KEY` está vacío; si se
+  configura, usá exactamente ese valor como Bearer token.
+- **Modelo**: el valor de `OLLAMA_CHAT_MODEL` (por ejemplo `llama3.1:8b`).
+
+El adaptador acepta `stream: true` y devuelve SSE, pero la generación del agente
+es completa antes de emitir los fragmentos. Para el chat con logs de un
+incidente usá la consola propia, que adjunta el contexto del incidente.
+
+### Validación con muestras reales de Cortex XDR
+
+El parser de Cortex XDR sigue siendo el genérico configurable porque el
+repositorio no incluye muestras reales. Para validar un lote saneado:
+
+```bash
+.venv/bin/python -m backend.parsers.inspect /ruta/a/muestras/
+```
+
+El comando informa formato, encoding, tecnología, cantidad de eventos,
+severidades y una muestra de eventos por archivo. No inventa formatos ni
+identificadores: si una muestra real requiere un parser específico, se agrega
+con fixtures y pruebas a partir de esa muestra.
+
 ### Semántica del health check
 
 Cada componente devuelve `ok`, `degraded` o `unavailable`, con latencia y detalle:
@@ -624,10 +697,11 @@ Cobertura actual:
 | Ingesta documental (chunking, metadatos, aprobación) | 6 |
 | Informes (10 secciones, hechos vs hipótesis) | 4 |
 | Consola web (CSP, traversal, IDs, `SERVE_UI`) | 8 |
-| Integración: PostgreSQL, Qdrant, overrides, incidentes y RAG | 9 |
+| Chat de incidente, contexto completo, adaptador OpenAI y wizard | 8 |
+| Integración: PostgreSQL, Qdrant, overrides, incidentes, chat, ZIP y agentes | 12 |
 | Docker Compose: servicios, defaults y cobertura de variables | 7 |
 
-Resultado de la última ejecución: **166 unitarias + 9 de integración + 9 de
+Resultado de la última ejecución: **175 unitarias + 12 de integración + 9 de
 JavaScript, todas aprobadas**.
 
 La consola tiene pruebas propias: se sirve con cabeceras CSP, se bloquea el path
@@ -717,7 +791,8 @@ Pendiente (requisitos del proyecto):
 | 3 ✅ | Ingesta: upload múltiple, detección de formato, parsers, normalización, seguridad de archivos |
 | 4 ✅ | Análisis: extracción de eventos, correlación, timeline, inconsistencias, evidencias |
 | 5 ✅ | RAG: ingesta documental con aprobación humana, embeddings, 4 colecciones, retrieval filtrado |
-| 6 ⏳ | Diagnóstico integrado, informes y Open WebUI en el stack ✅; pendiente conectar Open WebUI al agente y endurecimiento (secretos, retención, control de acceso) |
+| 6 ✅ | Diagnóstico integrado, informes, chat por incidente, navegación a la línea del log, wizard de agentes y adaptador OpenAI-compatible para Open WebUI |
+| 7 ⏳ | Validación con muestras reales de Cortex XDR; endurecimiento pendiente: detección/redacción de secretos, retención, control de acceso y autenticación |
 
 Cada fase se cierra con pruebas ejecutadas, documentación actualizada y
 autorización explícita antes de cambios arquitectónicos mayores.

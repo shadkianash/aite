@@ -167,7 +167,81 @@ export function createIncidentsController({
     return el("section", { class: "panel analysis-section" }, [el("h2", { text: title }), body]);
   }
 
-  function renderAnalysis(payload) {
+  function openLogAt(detail, event) {
+    const source = event.source;
+    const line = Number(event.line);
+    if (!source || !Number.isInteger(line) || line < 1) {
+      return;
+    }
+    const file =
+      detail.files.find((item) => item.id === event.file_id) ||
+      detail.files.find(
+        (item) => source === item.original_filename || source.startsWith(`${item.original_filename}!`)
+      );
+    if (!file) {
+      return;
+    }
+    els.logModalTitle.textContent = source;
+    els.logModalMeta.textContent = `${file.original_filename} · línea ${line}`;
+    els.logModalStatus.textContent = "Cargando contenido del archivo…";
+    els.logModalStatus.dataset.tone = "warn";
+    els.logView.replaceChildren();
+    if (!els.logModal.open) els.logModal.showModal();
+
+    const params = new URLSearchParams({ source, line: String(line), radius: "80" });
+    fetch(`/api/v1/incidents/${detail.id}/files/${file.id}/content?${params}`, {
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(parseApiError(payload, response.status));
+        }
+        els.logModalStatus.textContent =
+          `${payload.total_lines} línea(s) en el archivo. ` +
+          `${payload.truncated_before ? "Hay contenido anterior. " : ""}` +
+          `${payload.truncated_after ? "Hay contenido posterior." : ""}`;
+        els.logModalStatus.dataset.tone = "ok";
+        els.logView.replaceChildren(
+          ...payload.lines.map((item) =>
+            el(
+              "div",
+              {
+                class: `log-line${item.highlighted ? " is-highlighted" : ""}`,
+                dataset: { line: String(item.number) },
+              },
+              [
+                el("span", { class: "log-line-no", text: String(item.number) }),
+                el("span", { class: "log-line-text", text: item.text }),
+              ]
+            )
+          )
+        );
+        const target = els.logView.querySelector(".is-highlighted");
+        if (target) {
+          requestAnimationFrame(() => target.scrollIntoView({ block: "center" }));
+        }
+      })
+      .catch((error) => {
+        els.logModalStatus.textContent = error.message || "No se pudo leer el archivo.";
+        els.logModalStatus.dataset.tone = "bad";
+      });
+  }
+
+  function findingButton(detail, event, className, children) {
+    return el(
+      "button",
+      {
+        type: "button",
+        class: className,
+        title: "Abrir el archivo original en esta línea",
+        on: { click: () => openLogAt(detail, event) },
+      },
+      children
+    );
+  }
+
+  function renderAnalysis(payload, detail) {
     const summary = payload.summary || {};
     const range = summary.time_range || {};
     const severity = Object.entries(summary.by_severity || {});
@@ -233,7 +307,7 @@ export function createIncidentsController({
             "div",
             { class: "evidence" },
             payload.evidence.map((event) =>
-              el("div", { class: "evidence-row" }, [
+              findingButton(detail, event, "evidence-row finding-row", [
                 el("span", { class: "evidence-file", text: event.source }),
                 el("span", { class: "evidence-line", text: `L${event.line}` }),
                 el("span", { class: "evidence-msg", text: event.message }),
@@ -257,9 +331,11 @@ export function createIncidentsController({
             { class: "timeline" },
             payload.timeline.slice(0, 100).map((entry) =>
               el("li", {}, [
-                el("time", { text: formatTimestamp(entry.timestamp) }),
-                el("span", { class: "event", text: entry.message }),
-                el("span", { class: "where", text: `${entry.source}:${entry.line}` }),
+                findingButton(detail, entry, "timeline-entry", [
+                  el("time", { text: formatTimestamp(entry.timestamp) }),
+                  el("span", { class: "event", text: entry.message }),
+                  el("span", { class: "where", text: `${entry.source}:${entry.line}` }),
+                ]),
               ])
             )
           )
@@ -277,9 +353,15 @@ export function createIncidentsController({
             payload.correlations.map((group) =>
               el("div", { class: "correlation" }, [
                 el("p", { class: "correlation-reason", text: `${group.kind}: ${group.reason}` }),
-                bulletList(
-                  group.events.map(
-                    (event) => `${event.source}:${event.line} — ${truncate(event.message, 160)}`
+                el(
+                  "ul",
+                  { class: "correlation-events" },
+                  group.events.map((event) =>
+                    el("li", {}, [
+                      findingButton(detail, event, "correlation-link", [
+                        `${event.source}:${event.line} — ${truncate(event.message, 160)}`,
+                      ]),
+                    ])
                   )
                 ),
               ])
@@ -346,6 +428,113 @@ export function createIncidentsController({
     return el("div", { class: "analysis-output" }, parts);
   }
 
+  function chatMessage(message) {
+    return el("div", { class: "chat-message", dataset: { role: message.role } }, [
+      el("span", {
+        class: "chat-role",
+        text: message.role === "user" ? "Analista" : "Especialista",
+      }),
+      el("div", { class: "chat-body", text: message.content }),
+    ]);
+  }
+
+  function chatPanel(detail) {
+    const messages = state.incidentChat || [];
+    const status = state.incidentChatStatus;
+    const input = el("textarea", {
+      id: "incident-chat-input",
+      rows: "3",
+      maxlength: "4000",
+      placeholder: "Preguntá sobre una evidencia, una secuencia o una hipótesis…",
+      "aria-label": "Mensaje para el especialista",
+    });
+    const statusNode = el("p", {
+      class: "settings-status",
+      role: "status",
+      dataset: status?.tone ? { tone: status.tone } : {},
+      text: status?.message || "",
+    });
+    const button = el(
+      "button",
+      { type: "button", class: "btn btn-primary", id: "incident-chat-send-btn" },
+      "Enviar"
+    );
+    button.addEventListener("click", () => sendChat(detail, input, statusNode, button));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        sendChat(detail, input, statusNode, button);
+      }
+    });
+    const meta = state.incidentChatMeta;
+    return el("section", { class: "panel chat-panel" }, [
+      el("h2", { text: "Chat con el especialista" }),
+      el("p", {
+        class: "setting-desc",
+        text:
+          "El agente recibe un resumen calculado sobre todos los eventos normalizados, el " +
+          "análisis previo y el historial. Si el contexto supera el límite configurado, " +
+          "se indica cuántos eventos quedaron fuera de la transcripción.",
+      }),
+      meta
+        ? el("p", {
+            class: "chat-meta",
+            text:
+              `${meta.events_included}/${meta.events_total} evento(s) en contexto · ` +
+              `${meta.specialist || "sin especialista"} · ${meta.model}` +
+              `${meta.context_truncated ? " · contexto truncado" : ""}`,
+          })
+        : null,
+      messages.length
+        ? el("div", { class: "chat-messages" }, messages.map(chatMessage))
+        : emptyNote("Todavía no hay conversación. Hacé una pregunta sobre los logs."),
+      el("div", { class: "chat-composer" }, [
+        input,
+        el("div", { class: "actions" }, [button]),
+      ]),
+      statusNode,
+    ]);
+  }
+
+  async function sendChat(detail, input, statusNode, button) {
+    const message = input.value.trim();
+    if (!message) {
+      statusNode.textContent = "Escribí una pregunta.";
+      statusNode.dataset.tone = "bad";
+      return;
+    }
+    button.disabled = true;
+    statusNode.textContent = "Consultando al especialista con el contexto de todos los logs…";
+    statusNode.dataset.tone = "warn";
+    try {
+      const response = await fetch(`/api/v1/incidents/${detail.id}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        statusNode.textContent = parseApiError(payload, response.status);
+        statusNode.dataset.tone = "bad";
+        return;
+      }
+      state.incidentChat = payload.messages || [];
+      state.incidentChatMeta = payload.meta || null;
+      state.incidentChatStatus = {
+        message: payload.meta?.context_truncated
+          ? "Respuesta recibida. El contexto se truncó; revisá el detalle de eventos incluidos."
+          : "Respuesta recibida.",
+        tone: payload.meta?.context_truncated ? "warn" : "ok",
+      };
+      renderDetail();
+    } catch {
+      statusNode.textContent = "No se pudo contactar al backend.";
+      statusNode.dataset.tone = "bad";
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function analysisPanel(detail) {
     const includeAgent = el("input", {
       type: "checkbox",
@@ -393,7 +582,7 @@ export function createIncidentsController({
       ]),
       status,
       state.incidentAnalysis
-        ? renderAnalysis(state.incidentAnalysis)
+        ? renderAnalysis(state.incidentAnalysis, detail)
         : emptyNote("Sin análisis todavía. Subí logs y ejecutá el análisis."),
     ]);
   }
@@ -426,6 +615,7 @@ export function createIncidentsController({
         noticeNode(),
         uploadPanel(detail),
         filesPanel(detail),
+        chatPanel(detail),
         analysisPanel(detail),
       ].filter(Boolean)
     );
@@ -450,6 +640,9 @@ export function createIncidentsController({
         state.selectedIncidentId = null;
         state.incidentDetail = null;
         state.incidentAnalysis = null;
+        state.incidentChat = [];
+        state.incidentChatMeta = null;
+        state.incidentChatStatus = null;
         renderDetail();
       }
     } catch {
@@ -461,6 +654,9 @@ export function createIncidentsController({
   async function selectIncident(incidentId) {
     state.selectedIncidentId = incidentId;
     state.incidentAnalysis = null;
+    state.incidentChat = [];
+    state.incidentChatMeta = null;
+    state.incidentChatStatus = null;
     setNotice("");
     renderIncidentList();
     els.incidentDetail.replaceChildren(emptyNote("Cargando incidente…"));
@@ -481,6 +677,13 @@ export function createIncidentsController({
       if (analysisResponse.ok) {
         const snapshot = await analysisResponse.json().catch(() => null);
         state.incidentAnalysis = snapshot?.payload || null;
+      }
+      const chatResponse = await fetch(`/api/v1/incidents/${incidentId}/chat`, {
+        cache: "no-store",
+      });
+      if (chatResponse.ok) {
+        const chat = await chatResponse.json().catch(() => null);
+        state.incidentChat = chat?.items || [];
       }
       renderDetail();
     } catch {

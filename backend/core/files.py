@@ -158,3 +158,46 @@ def inspect_archive(
     if len(data) and total_uncompressed / len(data) > max_compression_ratio:
         raise _reject("Posible ZIP bomb: ratio de compresión excesivo.")
     return members
+
+
+def read_archive_member(
+    data: bytes,
+    member_name: str,
+    *,
+    max_bytes: int,
+    max_compression_ratio: int,
+) -> bytes:
+    """Read one validated member from a ZIP already stored on disk."""
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise _reject("El archivo no es un ZIP válido.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            try:
+                info = archive.getinfo(member_name)
+            except KeyError:
+                raise FileValidationError(
+                    "El archivo solicitado no existe dentro del ZIP.", status_code=404
+                ) from None
+            if info.is_dir():
+                raise _reject("La entrada solicitada es un directorio.")
+            _validate_member_name(info.filename)
+            if info.flag_bits & 0x1:
+                raise _reject("El ZIP contiene entradas cifradas.")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise _reject("El ZIP contiene enlaces simbólicos.")
+            if info.file_size == 0:
+                raise _reject("La entrada del ZIP está vacía.")
+            if info.file_size > max_bytes:
+                raise FileValidationError(
+                    "El archivo solicitado supera el tamaño máximo permitido.",
+                    status_code=413,
+                )
+            if info.compress_size and info.file_size / info.compress_size > max_compression_ratio:
+                raise _reject("Posible ZIP bomb en la entrada solicitada.")
+            payload = archive.read(info)
+            if len(payload) != info.file_size:
+                raise _reject("Tamaño inconsistente en la entrada solicitada.")
+            return payload
+    except zipfile.BadZipFile as exc:
+        raise _reject("El archivo no es un ZIP válido.") from exc
