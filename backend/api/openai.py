@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from backend.agents.supervisor import SupervisorRequest
 from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.diagnostics import current_transactions, error_detail, transaction_scope
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["openai-compatible"])
@@ -179,22 +180,39 @@ async def chat_completions(request: Request, payload: ChatCompletionRequest):
         if message.role in ("user", "assistant") and _message_text(message)
     )[-settings.agent_max_history_turns :]
 
-    try:
-        outcome = await request.app.state.supervisor.handle(
-            SupervisorRequest(query=query, history=history)
-        )
-    except OllamaUnavailableError:
-        logger.warning("OpenAI-compatible request failed: LLM unavailable")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="El servicio de LLM no está disponible.",
-        ) from None
-    except OllamaResponseError:
-        logger.warning("OpenAI-compatible request failed: invalid LLM response")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="El servicio de LLM devolvió una respuesta inválida.",
-        ) from None
+    with transaction_scope():
+        try:
+            outcome = await request.app.state.supervisor.handle(
+                SupervisorRequest(query=query, history=history)
+            )
+        except OllamaUnavailableError as exc:
+            transactions = current_transactions() or [exc.transaction]
+            logger.warning(
+                "OpenAI-compatible request failed: LLM unavailable",
+                extra={"transactions": transactions},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=error_detail(
+                    "El servicio de LLM no está disponible.",
+                    error_type="llm_unavailable",
+                    transactions=transactions,
+                ),
+            ) from None
+        except OllamaResponseError as exc:
+            transactions = current_transactions() or [exc.transaction]
+            logger.warning(
+                "OpenAI-compatible request failed: invalid LLM response",
+                extra={"transactions": transactions},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=error_detail(
+                    "El servicio de LLM devolvió una respuesta inválida.",
+                    error_type="llm_response_invalid",
+                    transactions=transactions,
+                ),
+            ) from None
 
     content = _report_markdown(outcome.report) if outcome.report else outcome.message
     if outcome.warnings:

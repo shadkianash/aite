@@ -6,12 +6,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-RestartComponent = Literal["backend", "postgres", "qdrant", "ollama", "open-webui"]
+RestartComponent = Literal["backend", "postgres", "qdrant", "open-webui"]
 
 
 class RestartRequest(BaseModel):
     components: list[RestartComponent] = Field(
-        default_factory=lambda: ["backend"], min_length=1, max_length=5
+        default_factory=lambda: ["backend"], min_length=1, max_length=4
     )
     confirm: bool = False
     reason: str | None = Field(default=None, max_length=300)

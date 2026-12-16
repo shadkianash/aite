@@ -65,7 +65,7 @@ async def test_valid_json_produces_completed_report(specialist_factory, fake_oll
     assert result.report.summary == report.summary
     assert len(result.report.evidence) == 1
     assert result.warnings == ()
-    assert fake_ollama.chat_requests[0]["model"] == "llama3.1:8b"
+    assert fake_ollama.chat_requests[0]["model"] == "gpt-oss:120b-cloud"
     assert fake_ollama.chat_requests[0]["stream"] is False
 
 

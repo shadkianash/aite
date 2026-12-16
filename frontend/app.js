@@ -258,7 +258,7 @@ function renderError(message, status, query) {
   const panel = el("div", { class: "error-state", role: "alert" }, [
     el("span", { class: "error-code", text: status ? `HTTP ${status}` : "SIN CONEXIÓN" }),
     el("h2", { text: "No se pudo completar el análisis" }),
-    el("p", { text: message }),
+    el("pre", { class: "error-detail", text: message }),
     el("div", { class: "error-actions" }, [
       el(
         "button",
@@ -827,7 +827,6 @@ const RESTART_LABELS = {
   backend: "Backend (API y agentes)",
   postgres: "PostgreSQL",
   qdrant: "Qdrant",
-  ollama: "Ollama",
   "open-webui": "Open WebUI",
 };
 let restartOptions = null;
@@ -989,7 +988,7 @@ const DEPENDENCIES = [
   {
     name: "ollama",
     label: "Ollama",
-    service: "ollama (stack)",
+    service: "ollama (externo)",
     endpoint: (items) => items.get("ollama_base_url")?.value ?? "—",
   },
 ];
@@ -1139,7 +1138,7 @@ async function testOllamaConnection(input, button, status, container, panel) {
       container.replaceChildren(
         el("p", {
           class: "ollama-model-hint",
-          text: "Descargá un modelo con ollama pull y volvé a probar.",
+          text: "No hay modelos. Ejecutá ollama pull en el servidor externo y volvé a probar.",
         })
       );
     }

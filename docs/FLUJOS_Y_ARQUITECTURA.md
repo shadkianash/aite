@@ -48,7 +48,7 @@ flowchart LR
 | Backend FastAPI (`backend/`) | API REST, orquestación, parsing, RAG, informes | Incluido |
 | PostgreSQL | Incidentes, archivos, eventos, análisis, chat, overrides | Incluido |
 | Qdrant | Fragmentos documentales aprobados y búsqueda vectorial | Incluido |
-| Ollama | LLM de chat y modelo de embeddings | Incluido o externo |
+| Ollama | LLM de chat y modelo de embeddings | Externo |
 | Open WebUI | Interfaz alternativa basada en el adaptador OpenAI | Incluido o externo |
 | SearXNG | Búsqueda web opcional y controlada | Opcional |
 | `storage/` | Archivos originales, procesados e informes | Volumen local |
@@ -462,8 +462,8 @@ Ejemplo de traza saliente:
   "event": "outbound_http_request",
   "component": "ollama",
   "method": "POST",
-  "url": "http://ollama:11434/api/chat",
-  "destination_host": "ollama",
+  "url": "http://10.106.4.200:11434/api/chat",
+  "destination_host": "10.106.4.200",
   "destination_port": 11434,
   "destination_ip": "172.18.0.4",
   "destination_ips": ["172.18.0.4"],
@@ -573,7 +573,7 @@ Reglas:
 1. La consola pide confirmación y muestra solo componentes disponibles.
 2. El backend siempre puede programar su propio reinicio (`SIGTERM`); Docker lo
    levanta de nuevo por la política `restart`.
-3. PostgreSQL, Qdrant, Ollama y Open WebUI se reinician por la API de Docker.
+3. PostgreSQL, Qdrant y Open WebUI se reinician por la API de Docker; Ollama es externo y no lo gestiona este stack.
 4. Si el socket no está montado o no hay permisos, la API devuelve un error
    explícito por componente; no simula éxito.
 5. Tras reiniciar el backend, la consola espera `/health/live` y recarga.
@@ -769,6 +769,7 @@ Cobertura relevante:
 | `backend/main.py` | Factory FastAPI, lifespan, middlewares |
 | `backend/config.py` | Settings tipados |
 | `backend/core/http_logging.py` | Hooks httpx, redacción y formato de payloads |
+| `backend/core/diagnostics.py` | Transacciones de salida para errores 502/503 |
 | `backend/core/middleware.py` | Request ID, trazas DEBUG y cabeceras |
 | `backend/core/clients/ollama.py` | Cliente LLM/embeddings |
 | `backend/core/clients/qdrant.py` | Cliente Qdrant |

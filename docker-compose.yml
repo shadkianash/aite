@@ -40,9 +40,9 @@ x-backend-environment: &backend-environment
   QDRANT_API_KEY: "${QDRANT_API_KEY:-}"
   QDRANT_TIMEOUT_SECONDS: "${QDRANT_TIMEOUT_SECONDS:-10}"
   QDRANT_PREFER_GRPC: "${QDRANT_PREFER_GRPC:-false}"
-  # --- Ollama (bundled by default) ---
-  OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"
-  OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
+  # --- Ollama (external service) ---
+  OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://10.106.4.200:11434}"
+  OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-gpt-oss:120b-cloud}"
   OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
   OLLAMA_TIMEOUT_SECONDS: "${OLLAMA_TIMEOUT_SECONDS:-60}"
   OLLAMA_TEMPERATURE: "${OLLAMA_TEMPERATURE:-0.1}"
@@ -128,57 +128,6 @@ services:
       start_period: 10s
     logging: *default-logging
 
-  ollama:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
-    restart: unless-stopped
-    environment:
-      OLLAMA_HOST: "0.0.0.0:11434"
-      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-5m}"
-      TZ: "${TZ:-UTC}"
-    volumes:
-      - ollama_models:/root/.ollama
-    ports:
-      # Host port defaults to 11435 to avoid clashing with an Ollama already
-      # running on the host at 11434. Inside the stack the backend always uses
-      # http://ollama:11434.
-      - "${OLLAMA_PORT:-11435}:11434"
-    healthcheck:
-      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
-      interval: 10s
-      timeout: 10s
-      retries: 30
-      start_period: 20s
-    logging: *default-logging
-
-  # One-shot provisioning: downloads the chat and embedding models into the
-  # shared volume. Re-running is cheap because Ollama skips existing models.
-  ollama-models:
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.13}
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      OLLAMA_HOST: "http://ollama:11434"
-      OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
-      OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
-      OLLAMA_PULL_RETRIES: "${OLLAMA_PULL_RETRIES:-3}"
-      TZ: "${TZ:-UTC}"
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -eu
-        attempt=1
-        until ollama pull "$${OLLAMA_CHAT_MODEL}" && ollama pull "$${OLLAMA_EMBEDDING_MODEL}"; do
-          if [ "$${attempt}" -ge "$${OLLAMA_PULL_RETRIES}" ]; then
-            echo "Model provisioning failed after $${attempt} attempts" >&2
-            exit 1
-          fi
-          echo "Retrying model download ($${attempt}/$${OLLAMA_PULL_RETRIES})..." >&2
-          attempt=$$((attempt + 1))
-          sleep 5
-        done
-    restart: "no"
-    logging: *default-logging
 
   backend:
     build:
@@ -190,8 +139,6 @@ services:
       postgres:
         condition: service_healthy
       qdrant:
-        condition: service_healthy
-      ollama:
         condition: service_healthy
     environment: *backend-environment
     extra_hosts:
@@ -210,33 +157,31 @@ services:
       - no-new-privileges:true
     logging: *default-logging
 
-  # Initial interface. It uses the bundled Ollama for embeddings and the
+  # Initial interface. It uses the external Ollama for embeddings and the
   # backend's OpenAI-compatible adapter for agent chat.
   open-webui:
     image: ${OPENWEBUI_IMAGE:-ghcr.io/open-webui/open-webui:slim}
     restart: unless-stopped
     depends_on:
-      ollama:
-        condition: service_healthy
       backend:
         condition: service_healthy
     environment:
-      OLLAMA_BASE_URL: "http://ollama:11434"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://10.106.4.200:11434}"
       # The adapter keeps prompts, routing and guardrails in the backend.
       OPENAI_API_BASE_URL: "http://backend:8000/v1"
       OPENAI_API_KEY: "${OPENAI_COMPAT_API_KEY:-local}"
       WEBUI_NAME: "${WEBUI_NAME:-Technical Support AI}"
       WEBUI_AUTH: "${WEBUI_AUTH:-false}"
       WEBUI_SECRET_KEY: "${WEBUI_SECRET_KEY:-tsa_local_webui_secret_change_me}"
-      DEFAULT_MODELS: "${OLLAMA_CHAT_MODEL:-llama3.1:8b}"
+      DEFAULT_MODELS: "${OLLAMA_CHAT_MODEL:-gpt-oss:120b-cloud}"
       ENABLE_SIGNUP: "${WEBUI_ENABLE_SIGNUP:-false}"
       ANONYMIZED_TELEMETRY: "false"
       DO_NOT_TRACK: "true"
-      # Keep Open WebUI fully local: use the bundled Ollama for RAG embeddings
-      # and block Hugging Face / web lookups.
+      # Keep Open WebUI local: use the external Ollama for RAG embeddings and
+      # block Hugging Face / web lookups.
       RAG_EMBEDDING_ENGINE: "ollama"
       RAG_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
-      RAG_OLLAMA_BASE_URL: "http://ollama:11434"
+      RAG_OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://10.106.4.200:11434}"
       ENABLE_WEB_SEARCH: "false"
       ENABLE_VERSION_UPDATE_CHECK: "false"
       HF_HUB_OFFLINE: "1"
@@ -262,5 +207,4 @@ volumes:
   postgres_data:
   qdrant_data:
   backend_storage:
-  ollama_models:
   openwebui_data:

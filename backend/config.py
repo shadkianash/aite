@@ -68,8 +68,8 @@ class Settings(BaseSettings):
     qdrant_timeout_seconds: float = Field(default=10.0, gt=0)
     qdrant_prefer_grpc: bool = False
 
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_chat_model: str = "llama3.1:8b"
+    ollama_base_url: str = "http://10.106.4.200:11434"
+    ollama_chat_model: str = "gpt-oss:120b-cloud"
     ollama_embedding_model: str = "nomic-embed-text"
     ollama_timeout_seconds: float = Field(default=60.0, gt=0)
     ollama_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
