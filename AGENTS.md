@@ -63,12 +63,13 @@ cybersecurity support platform).
   Hardening (secret redaction, retention, access control/authentication) remains
   phase 8.
 - The console can restart the backend from a confirmation modal. The backend
-  always restarts itself; restarting PostgreSQL/Qdrant/Ollama/Open WebUI needs
-  the optional `docker-compose.restart.yml` override with the Docker socket.
-- `docker compose up -d --build` starts the complete stack with no `.env`:
-  PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
-  Open WebUI. Every setting has a default in `docker-compose.yml` and is
-  mirrored in `.env.example`.
+  always restarts itself; restarting PostgreSQL/Qdrant/Open WebUI needs the
+  optional `docker-compose.restart.yml` override with the Docker socket. Ollama
+  is external and is not restarted by this stack.
+- `docker compose up -d --build` starts the stack with no `.env`: PostgreSQL,
+  Qdrant, the backend and Open WebUI. Ollama is an external service configured
+  through `OLLAMA_BASE_URL`. Every setting has a default in `docker-compose.yml`
+  and is mirrored in `.env.example`.
 - The console has an **Incidentes** view: create incident, multi-file/ZIP
   upload, deterministic analysis, optional Cortex XDR specialist, Markdown
   report download, persistent chat and clickable evidence that opens the
@@ -164,12 +165,14 @@ docker compose exec backend alembic upgrade head
 - Compose mounts storage as the named volume `backend_storage` because the
   container runs as UID 1000 and host bind mounts break permissions.
   `./knowledge-base` is mounted read-only on purpose.
-- Ollama and Open WebUI are part of the default stack. `OLLAMA_BASE_URL` still
-  allows pointing the backend at an external Ollama; the bundled service keeps
-  running unless stopped explicitly.
-- The backend must not depend on `ollama-models`: model downloads take minutes
-  and the API must be reachable meanwhile. Open WebUI also starts before the
-  models finish; it retries through Ollama.
+- Ollama is external; Open WebUI is part of the stack. The backend and Open
+  WebUI use `OLLAMA_BASE_URL` (default `http://10.106.4.200:11434`).
+- The stack never downloads models. The external Ollama must already expose
+  `gpt-oss:120b-cloud` and `nomic-embed-text`.
+- Agent/LLM 502/503 responses carry `detail.transactions` (module, operation,
+  destination host/port/IPs, HTTP status and a redacted response excerpt).
+  `backend/core/diagnostics.py` collects them per request; do not log raw
+  credentials or full vendor bodies.
 - `/health` returns 200 with `degraded` when only Ollama is down; 503 only when
   PostgreSQL or Qdrant is unavailable. `/health/live` never touches dependencies.
 - Health probe errors are caught and sanitized on purpose: the endpoint must not
@@ -193,9 +196,8 @@ docker compose exec backend alembic upgrade head
   The registry drives validation, env/default resolution and the config UI.
 - Restart-only settings are persisted but not applied to the running process;
   `SettingsService.update` reports them in `requires_restart`.
-- The old `bundled-ai` profile is gone; Ollama is always part of the stack.
-  Its host port defaults to `11435` to avoid clashing with a host Ollama on
-  `11434`; inside the network it is always `http://ollama:11434`.
+- The old `bundled-ai` profile is gone. There is no bundled Ollama service or
+  model puller; both were removed from `docker-compose.yml`.
 - `POSTGRES_HOST`/`POSTGRES_PORT` are fixed to `postgres:5432` in compose;
   `.env` values for them only matter for local (non-Docker) runs. `API_PORT` in
   `.env` is the host port; the container always listens on 8000.
@@ -225,12 +227,8 @@ docker compose exec backend alembic upgrade head
   declares every `Settings` field, has no `${VAR:?}` required values and that
   `.env.example` documents every interpolated variable. Update both files
   together.
-- The model puller retries `OLLAMA_PULL_RETRIES` times (default 3) and exits
-  non-zero on failure without blocking the API. `docker compose run --rm
-  ollama-models` re-runs it.
-- Default chat model is `llama3.1:8b` (~4.7 GB). For a lighter first run,
-  `OLLAMA_CHAT_MODEL=llama3.2:3b` (~2 GB) trades some diagnostic quality for
-  download size.
+- Default chat model is `gpt-oss:120b-cloud`; embeddings use
+  `nomic-embed-text`. Both must exist in the external Ollama instance.
 - Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
   at import time if it is missing.
 - `backend/core/files.py` is the only place that validates names, sizes and

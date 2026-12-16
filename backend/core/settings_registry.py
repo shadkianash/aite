@@ -23,7 +23,7 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
     ("api", "API", "Servidor HTTP, documentación y CORS."),
     ("database", "PostgreSQL", "Conexión y pool de la base relacional."),
     ("qdrant", "Qdrant", "Base vectorial para el sistema RAG."),
-    ("ollama", "Ollama", "Runtime local de modelos de lenguaje y embeddings."),
+    ("ollama", "Ollama", "Servicio externo de modelos de lenguaje y embeddings."),
     ("agent", "Agente", "Límites del coordinador y del especialista."),
     ("tools", "Herramientas de agentes", "Búsqueda documental y búsqueda web controlada."),
     ("openwebui", "Open WebUI", "Conexión del adaptador OpenAI-compatible y sincronización."),
@@ -308,8 +308,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         "ollama",
         "URL",
         "string",
-        "Endpoint de Ollama. Por defecto el servicio incluido en el stack. "
-        "Se aplica al reiniciar el backend.",
+        "Endpoint del servicio Ollama externo. " "Se aplica al reiniciar el backend.",
         editable=True,
         restart_required=True,
     ),

@@ -21,6 +21,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from backend.config import Settings
+from backend.core.diagnostics import build_transaction
 from backend.core.http_logging import build_http_event_hooks
 from backend.parsers import detector
 
@@ -206,7 +207,7 @@ class VendorSiteSearchTool:
             return None
         if not config.username or not config.password:
             return "login_credentials_not_configured"
-        response, _ = await self._request(
+        response, raw_bytes = await self._request(
             client,
             config.login_url,
             method="POST",
@@ -216,6 +217,13 @@ class VendorSiteSearchTool:
             },
         )
         if response.status_code >= 400:
+            await build_transaction(
+                "vendor_search",
+                response.request,
+                operation="login",
+                response=response,
+                body=raw_bytes,
+            )
             return f"login_failed_http_{response.status_code}"
         return None
 
@@ -234,7 +242,7 @@ class VendorSiteSearchTool:
         if config.auth_type == "basic":
             auth = (config.username or "", config.password or "")
         results: list[dict[str, str]] = []
-        errors: list[dict[str, str]] = []
+        errors: list[dict[str, Any]] = []
         try:
             async with httpx.AsyncClient(
                 timeout=self._settings.vendor_search_timeout_seconds,
@@ -250,15 +258,37 @@ class VendorSiteSearchTool:
                     login_error = await self._login(client)
                 except (httpx.HTTPError, VendorSearchError, ValueError) as exc:
                     logger.warning("Vendor search login failed", extra={"error": str(exc)[:200]})
+                    if config.login_url:
+                        request = client.build_request("POST", config.login_url)
+                        await build_transaction(
+                            "vendor_search",
+                            request,
+                            operation="login",
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
                     return {"enabled": True, "reason": "login_failed", "results": []}
                 if login_error:
                     return {"enabled": True, "reason": login_error, "results": []}
                 for configured_url in config.urls:
+                    target = configured_url
                     try:
                         target = _with_query(configured_url, query, config.query_param)
                         response, raw_bytes = await self._request(client, target)
                         if response.status_code >= 400:
-                            errors.append({"url": target, "reason": f"http_{response.status_code}"})
+                            transaction = await build_transaction(
+                                "vendor_search",
+                                response.request,
+                                operation="search",
+                                response=response,
+                                body=raw_bytes,
+                            )
+                            errors.append(
+                                {
+                                    "url": target,
+                                    "reason": f"http_{response.status_code}",
+                                    "transaction": transaction,
+                                }
+                            )
                             continue
                         raw = _response_text(raw_bytes, self._settings.vendor_search_max_bytes)
                         content_type = response.headers.get("content-type", "").lower()
@@ -267,7 +297,20 @@ class VendorSiteSearchTool:
                         else:
                             text, title = _SPACES.sub(" ", raw).strip(), None
                         if not text:
-                            errors.append({"url": target, "reason": "empty_content"})
+                            transaction = await build_transaction(
+                                "vendor_search",
+                                response.request,
+                                operation="search",
+                                response=response,
+                                body=raw_bytes,
+                            )
+                            errors.append(
+                                {
+                                    "url": target,
+                                    "reason": "empty_content",
+                                    "transaction": transaction,
+                                }
+                            )
                             continue
                         results.append(
                             {
@@ -281,7 +324,23 @@ class VendorSiteSearchTool:
                             "Vendor search URL failed",
                             extra={"agent_url": configured_url, "error": str(exc)[:200]},
                         )
-                        errors.append({"url": configured_url, "reason": "request_failed"})
+                        try:
+                            request = client.build_request("GET", target)
+                        except (ValueError, httpx.InvalidURL):
+                            request = client.build_request("GET", configured_url)
+                        transaction = await build_transaction(
+                            "vendor_search",
+                            request,
+                            operation="search",
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
+                        errors.append(
+                            {
+                                "url": configured_url,
+                                "reason": "request_failed",
+                                "transaction": transaction,
+                            }
+                        )
         except httpx.HTTPError as exc:
             logger.warning("Vendor search failed", extra={"error": str(exc)[:200]})
             return {"enabled": True, "reason": "request_failed", "results": []}

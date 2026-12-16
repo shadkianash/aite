@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import urlparse
 
 from fastapi.testclient import TestClient
 
@@ -81,7 +82,37 @@ def test_llm_unavailable_returns_503(make_settings):
         response = client.post("/api/v1/agent/query", json={"query": "Cortex XDR no reporta"})
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "El servicio de LLM no está disponible."
+    detail = response.json()["detail"]
+    assert detail["message"] == "El servicio de LLM no está disponible."
+    assert detail["error_type"] == "llm_unavailable"
+    transaction = detail["transactions"][0]
+    assert transaction["module"] == "ollama"
+    assert transaction["operation"] == "chat"
+    assert transaction["destination_host"] == "127.0.0.1"
+    assert transaction["destination_port"] == 1
+    assert transaction["destination_ips"] == ["127.0.0.1"]
+    assert "ConnectError" in transaction["error"]
+
+
+def test_empty_llm_message_returns_transaction_details(make_settings, fake_ollama):
+    fake_ollama.queue_chat("")
+    settings = make_settings(ollama_base_url=fake_ollama.base_url)
+
+    with TestClient(create_app(settings)) as client:
+        response = client.post("/api/v1/agent/query", json={"query": "Cortex XDR no reporta"})
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["message"] == "El servicio de LLM devolvió una respuesta inválida."
+    assert detail["error_type"] == "llm_response_invalid"
+    transaction = detail["transactions"][0]
+    assert transaction["module"] == "ollama"
+    assert transaction["operation"] == "chat"
+    assert transaction["destination_host"] == "127.0.0.1"
+    assert transaction["destination_port"] == urlparse(fake_ollama.base_url).port
+    assert transaction["destination_ips"] == ["127.0.0.1"]
+    assert transaction["status_code"] == 200
+    assert '"content": ""' in transaction["response_body"]
 
 
 def test_invalid_model_output_fails_without_leaking_details(make_settings, fake_ollama):

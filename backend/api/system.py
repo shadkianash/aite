@@ -18,7 +18,6 @@ _LABELS = {
     "backend": "Backend (API y agentes)",
     "postgres": "PostgreSQL",
     "qdrant": "Qdrant",
-    "ollama": "Ollama",
     "open-webui": "Open WebUI",
 }
 
