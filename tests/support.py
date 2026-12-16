@@ -120,7 +120,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
 class FakeOllamaServer:
     """Real local HTTP server that mimics Ollama's tags and chat endpoints."""
 
-    def __init__(self, models: Sequence[str] = ("llama3.1:8b", "nomic-embed-text")) -> None:
+    def __init__(self, models: Sequence[str] = ("gpt-oss:120b-cloud", "nomic-embed-text")) -> None:
         self._server = _FakeOllamaHTTPServer(("127.0.0.1", 0), models)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()

@@ -16,7 +16,7 @@ async def test_list_models_parses_tags_response(fake_ollama):
     finally:
         await client.close()
 
-    assert [m.name for m in models] == ["llama3.1:8b", "nomic-embed-text"]
+    assert [m.name for m in models] == ["gpt-oss:120b-cloud", "nomic-embed-text"]
     assert models[0].size_bytes == 42
 
 
@@ -33,7 +33,7 @@ async def test_probe_reports_ok_when_models_are_present(fake_ollama):
     client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         result = await OllamaProbe(
-            client, required_models=("llama3.1:8b", "nomic-embed-text")
+            client, required_models=("gpt-oss:120b-cloud", "nomic-embed-text")
         ).check()
     finally:
         await client.close()
@@ -57,7 +57,7 @@ async def test_health_service_with_real_ollama_client(fake_ollama):
     client = OllamaClient(fake_ollama.base_url, timeout_seconds=2)
     try:
         report = await HealthService(
-            [OllamaProbe(client, required_models=("llama3.1:8b",))], timeout_seconds=2
+            [OllamaProbe(client, required_models=("gpt-oss:120b-cloud",))], timeout_seconds=2
         ).check()
     finally:
         await client.close()

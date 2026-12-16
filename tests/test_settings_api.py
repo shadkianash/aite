@@ -105,7 +105,7 @@ def test_ollama_connection_returns_available_models(make_settings, fake_ollama):
     assert payload["ok"] is True
     assert payload["base_url"] == fake_ollama.base_url
     assert [model["name"] for model in payload["models"]] == [
-        "llama3.1:8b",
+        "gpt-oss:120b-cloud",
         "nomic-embed-text",
     ]
     assert payload["models"][0]["size_bytes"] == 42
