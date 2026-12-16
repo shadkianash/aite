@@ -65,6 +65,17 @@ class ConsoleFormatter(logging.Formatter):
     def __init__(self) -> None:
         super().__init__("%(asctime)s %(levelname)-8s [%(request_id)s] %(name)s: %(message)s")
 
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        extras = {
+            key: value
+            for key, value in record.__dict__.items()
+            if key not in _RESERVED_ATTRS and not key.startswith("_")
+        }
+        if extras:
+            message += " " + json.dumps(extras, default=str, ensure_ascii=False)
+        return message
+
 
 def configure_logging(level: str = "INFO", log_format: str = "json") -> None:
     """Configure the root logger. Safe to call more than once."""

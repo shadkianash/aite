@@ -35,6 +35,8 @@ def test_snapshot_lists_every_setting_and_hides_secrets(make_settings):
         "qdrant",
         "ollama",
         "agent",
+        "tools",
+        "openwebui",
         "storage",
         "uploads",
         "health",
@@ -81,6 +83,20 @@ async def test_update_applies_runtime_values_and_persists(make_settings):
     assert items["ollama_temperature"]["value"] == 0.4
 
 
+async def test_editable_secret_is_stored_but_never_serialized(make_settings):
+    settings, store, service = _service(make_settings)
+
+    result = await service.update({"openwebui_admin_api_key": "admin-secret"})
+
+    assert result["applied"] == ["openwebui_admin_api_key"]
+    assert settings.openwebui_admin_api_key.get_secret_value() == "admin-secret"
+    item = _items(result["snapshot"])["openwebui_admin_api_key"]
+    assert item["secret"] is True
+    assert item["value"] is None
+    assert item["configured"] is True
+    assert (await store.load())["openwebui_admin_api_key"] == "admin-secret"
+
+
 async def test_restart_required_values_are_persisted_but_not_applied(make_settings):
     settings, store, service = _service(make_settings)
 
@@ -116,6 +132,7 @@ async def test_connection_settings_require_restart(make_settings):
         ({"agent_llm_classification_fallback": "sí"}, "true o false"),
         ({"ollama_chat_model": 5}, "texto"),
         ({"ollama_chat_model": "   "}, "vacío"),
+        ({"openwebui_admin_api_key": "  "}, "vacío"),
         ({"log_level": "TRACE"}, "permitidos"),
     ],
 )

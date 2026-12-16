@@ -222,12 +222,17 @@ class KnowledgeIngestor:
 
 async def _run(path: Path, *, dry_run: bool) -> None:
     settings = get_settings()
-    ollama = OllamaClient(settings.ollama_base_url, timeout_seconds=settings.ollama_timeout_seconds)
+    ollama = OllamaClient(
+        settings.ollama_base_url,
+        timeout_seconds=settings.ollama_timeout_seconds,
+        max_payload_chars=settings.debug_log_payload_max_chars,
+    )
     store = QdrantVectorStore(
         settings.qdrant_url,
         api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
         timeout_seconds=settings.qdrant_timeout_seconds,
         prefer_grpc=settings.qdrant_prefer_grpc,
+        max_payload_chars=settings.debug_log_payload_max_chars,
     )
     try:
         ingestor = KnowledgeIngestor(

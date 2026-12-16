@@ -103,6 +103,7 @@ def test_chat_receives_all_events_and_file_content_highlights_line(
             assert payload["meta"]["events_included"] == 3
             assert payload["meta"]["context_truncated"] is False
             assert len(payload["messages"]) == 2
+            assert [item["role"] for item in payload["messages"]] == ["user", "assistant"]
             prompt = fake_ollama.chat_requests[-1]["messages"][-1]["content"]
             assert "RESUMEN GLOBAL" in prompt
             assert "agent.log:2" in prompt
@@ -111,7 +112,7 @@ def test_chat_receives_all_events_and_file_content_highlights_line(
 
             history = client.get(f"/api/v1/incidents/{incident_id}/chat")
             assert history.status_code == 200
-            assert len(history.json()["items"]) == 2
+            assert [item["role"] for item in history.json()["items"]] == ["user", "assistant"]
 
             content = client.get(
                 f"/api/v1/incidents/{incident_id}/files/{evidence['file_id']}/content",

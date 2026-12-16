@@ -16,9 +16,11 @@ venv/
 storage/uploads/*
 storage/processed/*
 storage/reports/*
+storage/agent_knowledge/*
 !storage/uploads/.gitkeep
 !storage/processed/.gitkeep
 !storage/reports/.gitkeep
+!storage/agent_knowledge/.gitkeep
 
 # Knowledge base content is managed outside version control
 knowledge-base/**/official/*

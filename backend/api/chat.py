@@ -58,8 +58,17 @@ async def _analysis_specialist(
     if snapshot is None or not isinstance(snapshot.payload, dict):
         return None
     diagnosis = snapshot.payload.get("diagnosis")
-    specialist = diagnosis.get("specialist") if isinstance(diagnosis, dict) else None
-    return specialist if isinstance(specialist, str) and specialist in available else None
+    if not isinstance(diagnosis, dict):
+        return None
+    specialist = diagnosis.get("specialist")
+    if isinstance(specialist, str) and specialist in available:
+        return specialist
+    specialists = diagnosis.get("specialists")
+    if isinstance(specialists, list):
+        for candidate in specialists:
+            if isinstance(candidate, str) and candidate in available:
+                return candidate
+    return None
 
 
 async def _messages(
@@ -69,7 +78,7 @@ async def _messages(
         await session.scalars(
             select(IncidentChatMessage)
             .where(IncidentChatMessage.incident_id == incident_id)
-            .order_by(IncidentChatMessage.created_at, IncidentChatMessage.id)
+            .order_by(IncidentChatMessage.sequence)
             .limit(limit)
         )
     ).all()
@@ -122,7 +131,7 @@ async def post_chat(
         await session.scalars(
             select(IncidentChatMessage)
             .where(IncidentChatMessage.incident_id == incident.id)
-            .order_by(IncidentChatMessage.created_at.desc(), IncidentChatMessage.id.desc())
+            .order_by(IncidentChatMessage.sequence.desc())
             .limit(settings.agent_max_history_turns)
         )
     ).all()

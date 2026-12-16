@@ -208,18 +208,21 @@
           <div class="view-head">
             <div>
               <p class="eyebrow">Especialistas</p>
-              <h1 id="agents-title">Generar nuevo agente</h1>
+              <h1 id="agents-title">Agentes y conocimiento</h1>
             </div>
-            <button type="button" class="btn btn-quiet" id="agents-refresh-btn">Actualizar</button>
+            <div class="view-actions">
+              <button type="button" class="btn btn-quiet" id="agents-new-btn">Nuevo agente</button>
+              <button type="button" class="btn btn-quiet" id="agents-refresh-btn">Actualizar</button>
+            </div>
           </div>
           <p class="lede">
-            El wizard crea un especialista configurable, sin ejecutar código generado. El
-            agente usa el mismo flujo controlado, herramientas y reglas de evidencia que
-            Cortex XDR. El parser seguirá siendo genérico hasta contar con muestras reales.
+            Creá o editá especialistas sin ejecutar código generado. Cada agente tiene su
+            prompt, aliases, herramientas, búsqueda en sitios de fabricante y documentación
+            RAG propia. Los perfiles integrados también se pueden personalizar y restablecer.
           </p>
           <div class="agents-grid">
             <section class="panel agent-wizard-panel">
-              <h2>Wizard de creación</h2>
+              <h2>Editor de agentes</h2>
               <div id="agent-wizard" aria-live="polite"></div>
             </section>
             <section class="panel">
@@ -237,6 +240,7 @@
             </div>
             <div class="view-actions">
               <button type="button" class="btn btn-quiet" id="settings-refresh-btn">Recargar</button>
+              <button type="button" class="btn btn-quiet" id="settings-restart-btn">Reiniciar backend</button>
               <button type="button" class="btn btn-primary" id="settings-save-btn" disabled>Guardar cambios</button>
             </div>
           </div>
@@ -263,6 +267,23 @@
       </footer>
     </div>
   </div>
+
+  <dialog id="restart-modal" class="log-modal restart-modal" aria-labelledby="restart-modal-title">
+    <div class="log-modal-head">
+      <div>
+        <p class="eyebrow">Reinicio de componentes</p>
+        <h2 id="restart-modal-title">Hay cambios que requieren reinicio</h2>
+        <p class="log-modal-meta" id="restart-modal-message"></p>
+      </div>
+      <button type="button" class="btn btn-quiet" id="restart-modal-close">Cancelar</button>
+    </div>
+    <div class="restart-options" id="restart-options" aria-label="Componentes a reiniciar"></div>
+    <p class="settings-status" id="restart-status" role="status" aria-live="polite"></p>
+    <div class="actions restart-actions">
+      <button type="button" class="btn btn-quiet" id="restart-cancel-btn">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="restart-confirm-btn">Reiniciar componentes</button>
+    </div>
+  </dialog>
 
   <dialog id="log-modal" class="log-modal" aria-labelledby="log-modal-title">
     <div class="log-modal-head">

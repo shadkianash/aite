@@ -15,6 +15,7 @@ from backend.agents.base_agent import CHAT_SYSTEM_PROMPT, BaseSpecialist, Specia
 from backend.agents.specialists.cortex_xdr.tools import IncidentContextTool
 from backend.agents.tooling import ToolRegistry
 from backend.agents.validation import sanitize_report
+from backend.agents.vendor_search import AgentSearchConfig
 from backend.config import Settings
 from backend.core.clients.ollama import ChatMessage, OllamaClient
 from backend.core.db import Database
@@ -44,6 +45,31 @@ class CustomAgentProfile:
     product: str
     aliases: tuple[str, ...]
     system_prompt: str
+    tools: tuple[str, ...] = ()
+    search_urls: tuple[str, ...] = ()
+    search_auth_type: str = "none"
+    search_login_url: str | None = None
+    search_username: str | None = None
+    search_password: str | None = None
+    search_username_field: str = "username"
+    search_password_field: str = "password"
+    search_query_param: str = "q"
+    search_result_selector: str = ""
+    enabled: bool = True
+
+    @property
+    def search_config(self) -> AgentSearchConfig:
+        return AgentSearchConfig(
+            urls=self.search_urls,
+            auth_type=self.search_auth_type,  # type: ignore[arg-type]
+            login_url=self.search_login_url,
+            username=self.search_username,
+            password=self.search_password,
+            username_field=self.search_username_field,
+            password_field=self.search_password_field,
+            query_param=self.search_query_param,
+            result_selector=self.search_result_selector,
+        )
 
 
 class ConfigurableSpecialist(BaseSpecialist):
@@ -54,6 +80,7 @@ class ConfigurableSpecialist(BaseSpecialist):
         llm: OllamaClient,
         settings: Settings,
         database: Database,
+        tools: ToolRegistry | None = None,
     ) -> None:
         self.key = profile.key
         self.label = profile.label
@@ -64,7 +91,7 @@ class ConfigurableSpecialist(BaseSpecialist):
         super().__init__(
             llm=llm,
             settings=settings,
-            tools=ToolRegistry([IncidentContextTool(database)]),
+            tools=tools or ToolRegistry([IncidentContextTool(database)]),
         )
 
     @property
@@ -117,4 +144,8 @@ class ConfigurableSpecialist(BaseSpecialist):
             + "\n"
             + json.dumps(context, ensure_ascii=False, default=str)
         )
-        return sanitize_report(report, evidence_corpus=corpus, documentation_available=False)
+        return sanitize_report(
+            report,
+            evidence_corpus=corpus,
+            documentation_available=bool(context.get("documentation", {}).get("results")),
+        )

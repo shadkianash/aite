@@ -31,9 +31,40 @@ cybersecurity support platform).
   `.meta.json` sidecar.
 - Phase 6 is complete: `POST /incidents/{id}/analyze`, Markdown reports, a
   bundled Open WebUI service, an OpenAI-compatible adapter, persistent incident
-  chat, clickable evidence with a source-line modal and an agent wizard.
+  chat, clickable evidence with a source-line modal and an agent editor.
+- Multi-agent extension: `backend/agents/supervisor.py` routes `auto` queries to
+  a swarm when several implemented specialists match, runs them concurrently and
+  consolidates reports. `strategy` accepts `auto`, `single` or `swarm`.
+- Built-in specialists live in `backend/agents/specialists/profiles.py`:
+  Cortex XDR plus Windows, Linux and vendor-neutral cybersecurity.
+- `backend/agents/skills.py` is the controlled tool catalog:
+  `get_incident_context`, `search_documentation` (approved RAG collections),
+  optional `search_web` (SearXNG) and `search_vendor_sites` (per-agent URLs with
+  optional HTTP Basic/form login). Tools are declared per profile and run by
+  `collect_context`; the model never selects tools.
+- Agent profiles are editable data, including built-in profiles. `PATCH
+  /api/v1/agents/{key}` creates an override row in `custom_agents`; `DELETE`
+  removes a custom agent or resets a built-in one. `backend/agents/registry.py`
+  merges overrides and rebuilds the supervisor at runtime.
+- Per-agent RAG documents live in `agent_knowledge_documents` (migration `0007`)
+  and `storage/agent_knowledge/{agent_key}/`. The vendor-search CSS selector is
+  added by migration `0008`. Approved uploads are chunked,
+  embedded and upserted into `cortex_official_docs` / `cortex_internal_docs` /
+  `cortex_technical_reference` with `agent_key` and `document_id` payload
+  filters. Drafts require explicit approval.
+- `custom_agents.tools` persists the selected tools (migration `0005`); chat
+  messages use a monotonic `sequence` (migration `0006`) so turns stay ordered
+  even when two inserts share the same timestamp.
+- Open WebUI settings are editable in the console (`tools` and `openwebui`
+  groups). `GET /api/v1/integrations/openwebui` exposes the effective config and
+  `POST .../apply` pushes the OpenAI-compatible connection through Open WebUI's
+  admin API. URLs, model, adapter key and admin key are editable from the
+  settings UI; secrets are write-only and never serialized.
   Hardening (secret redaction, retention, access control/authentication) remains
-  phase 7.
+  phase 8.
+- The console can restart the backend from a confirmation modal. The backend
+  always restarts itself; restarting PostgreSQL/Qdrant/Ollama/Open WebUI needs
+  the optional `docker-compose.restart.yml` override with the Docker socket.
 - `docker compose up -d --build` starts the complete stack with no `.env`:
   PostgreSQL, Qdrant, Ollama, the one-shot model puller, the backend and
   Open WebUI. Every setting has a default in `docker-compose.yml` and is
@@ -43,9 +74,12 @@ cybersecurity support platform).
   report download, persistent chat and clickable evidence that opens the
   original file at the cited line. Its controller lives in
   `frontend/incidents.mjs`; `app.js` injects the shared helpers and `els` map.
-- The console has an **Agentes** view (`frontend/agents.mjs`): a 3-step wizard
-  creates config-driven specialist profiles. It never executes generated code;
-  the backend persists `custom_agents` and rebuilds the supervisor in place.
+- The console has an **Agentes** view (`frontend/agents.mjs`): a 3-step create
+  wizard for config-driven specialist profiles and an inline editor for existing
+  ones, including built-ins. It never executes generated code; the backend
+  persists `custom_agents` and rebuilds the supervisor in place. The editor also
+  manages vendor-site URLs/login/selector and uploads per-agent RAG
+  documentation.
 - Incident chat uses `backend/analysis/chat_context.py` to summarize all
   normalized events deterministically and include a bounded transcript. The
   transcript limit is explicit in the response metadata; the summary always
@@ -61,8 +95,8 @@ cybersecurity support platform).
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest -m "not integration"     # 175 tests, no services
-.venv/bin/python -m pytest                         # 188 tests with services
+.venv/bin/python -m pytest -m "not integration"     # unit tests, no services
+.venv/bin/python -m pytest                         # all tests with services
 TEST_DATABASE_URL=... TEST_QDRANT_URL=... .venv/bin/python -m pytest -m integration
 .venv/bin/ruff check backend tests && .venv/bin/ruff format --check backend tests
 docker compose exec backend python -m backend.knowledge.ingestion --dry-run
@@ -81,11 +115,19 @@ docker compose exec backend alembic upgrade head
   ports, models or limits.
 - API routes live in `backend/api/`; response models in `backend/schemas/`.
 - Shared infrastructure (db, health, logging, clients) in `backend/core/`.
+- `LOG_LEVEL=DEBUG` enables HTTP tracing through
+  `backend/core/http_logging.py`: inbound requests (client IP/body) and outbound
+  Ollama/Qdrant/Open WebUI/SearXNG calls (destination IPs/body). Payloads are
+  redacted and capped by `DEBUG_LOG_PAYLOAD_MAX_CHARS`. Full flows are documented
+  in `docs/FLUJOS_Y_ARQUITECTURA.md`.
 - Tests must exercise real code paths. External HTTP dependencies are simulated
   with a local `http.server` fixture (`FakeOllamaServer` in `tests/support.py`),
   not mocks of our own modules.
 - Agent graphs use explicit TypedDict state and deterministic edges. The model
   never chooses nodes or tools; tools are called by `collect_context`.
+- New tools must be registered in `TOOL_DEFINITIONS` and `build_tool_registry`;
+  custom profiles validate names against that catalog. Documentation search must
+  use approved RAG collections, never raw log lines.
 - Specialist output is validated with Pydantic and then sanitized
   (`backend/agents/validation.py`): unverifiable evidence and documentation are
   dropped before responding.
@@ -97,6 +139,17 @@ docker compose exec backend alembic upgrade head
   styles in `styles.css` and avoid inline `style=` attributes.
 - `frontend/app.js` must only reference element ids that exist in `index.html`;
   `tests/test_ui.py` enforces it by parsing `$("...")` calls.
+- Per-agent knowledge upload accepts `.md`, `.txt`, `.html`, `.htm`, `.json`,
+  `.csv`, `.xml` and `.pdf`. PDF text extraction uses `pypdf`; scanned PDFs need
+  external OCR. Uploads reuse `backend/core/files.py` validation and size limits.
+- Vendor search must keep the SSRF guard (`VENDOR_SEARCH_ALLOW_PRIVATE=false` by
+  default), cap response bytes and never log credentials. Login credentials are
+  write-only; the API only returns `search_password_configured`. The optional
+  `search_result_selector` is a CSS selector applied with BeautifulSoup; invalid
+  selectors fall back to full-page text extraction.
+- Agent editor changes are hot; only settings flagged `requires_restart` open the
+  restart modal. Docker restarts report per-component errors instead of hiding
+  missing socket permissions.
 - Analysis evidence, timeline entries and correlation events expose `file_id`.
   Keep it: the UI uses it to open the exact uploaded file (including ZIP
   members) at the cited line.
@@ -161,6 +214,13 @@ docker compose exec backend alembic upgrade head
   `QDRANT_PREFER_GRPC` are editable in the console but require a backend
   restart; overrides are persisted in PostgreSQL and applied on startup.
   `POSTGRES_*`, ports and storage remain environment-only.
+- `pypdf` is pinned in `requirements.txt` for per-agent PDF knowledge uploads.
+- Built-in agent overrides use the same `custom_agents` table. Do not add
+  per-product columns for search/login: they are already generic fields. Keep
+  the orchestrator non-editable.
+- The Docker socket is mounted only by `docker-compose.restart.yml`; without it
+  `/api/v1/system/restart` still restarts the backend but reports dependencies
+  as unavailable.
 - `tests/test_docker_compose.py` enforces that compose lists every service,
   declares every `Settings` field, has no `${VAR:?}` required values and that
   `.env.example` documents every interpolated variable. Update both files

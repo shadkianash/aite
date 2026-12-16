@@ -72,6 +72,15 @@ const els = {
   agentWizard: $("agent-wizard"),
   agentList: $("agent-list"),
   agentsRefresh: $("agents-refresh-btn"),
+  agentsNew: $("agents-new-btn"),
+  settingsRestart: $("settings-restart-btn"),
+  restartModal: $("restart-modal"),
+  restartModalMessage: $("restart-modal-message"),
+  restartOptions: $("restart-options"),
+  restartStatus: $("restart-status"),
+  restartModalClose: $("restart-modal-close"),
+  restartCancel: $("restart-cancel-btn"),
+  restartConfirm: $("restart-confirm-btn"),
 };
 
 let incidents = null;
@@ -86,6 +95,7 @@ const state = {
   healthTimer: null,
   health: null,
   settings: null,
+  openwebui: null,
   incidents: [],
   selectedIncidentId: null,
   incidentDetail: null,
@@ -811,6 +821,150 @@ async function refreshHealth() {
   }
 }
 
+/* --------------------------------------------------------------- restart --- */
+
+const RESTART_LABELS = {
+  backend: "Backend (API y agentes)",
+  postgres: "PostgreSQL",
+  qdrant: "Qdrant",
+  ollama: "Ollama",
+  "open-webui": "Open WebUI",
+};
+let restartOptions = null;
+let restartDefault = ["backend"];
+
+function restartStatus(message, tone = "") {
+  els.restartStatus.textContent = message;
+  if (tone) els.restartStatus.dataset.tone = tone;
+  else delete els.restartStatus.dataset.tone;
+}
+
+function renderRestartOptions() {
+  const selected = new Set(restartDefault);
+  const items = restartOptions?.items || [
+    { name: "backend", label: RESTART_LABELS.backend, available: true, requires_docker: false },
+  ];
+  els.restartOptions.replaceChildren(
+    ...items.map((item) =>
+      el("label", { class: `tool-choice${item.available ? "" : " is-disabled"}` }, [
+        el("input", {
+          type: "checkbox",
+          class: "setting-check",
+          value: item.name,
+          checked: selected.has(item.name),
+          disabled: !item.available,
+          "data-restart-component": item.name,
+        }),
+        el("span", { class: "tool-choice-body" }, [
+          el("span", { class: "tool-choice-name", text: RESTART_LABELS[item.name] || item.name }),
+          el("span", {
+            class: "tool-choice-desc",
+            text: item.requires_docker
+              ? item.available
+                ? "Requiere acceso al socket Docker."
+                : "No disponible: montá docker-compose.restart.yml y configurá DOCKER_GID."
+              : "Se reinicia solo; Docker lo vuelve a levantar.",
+          }),
+        ]),
+      ])
+    )
+  );
+}
+
+async function openRestartModal(components = ["backend"], reason = "") {
+  restartDefault = components;
+  els.restartModalMessage.textContent =
+    reason || "Los cambios quedaron guardados. Elegí los componentes que querés reiniciar.";
+  restartStatus("");
+  els.restartConfirm.disabled = true;
+  renderRestartOptions();
+  els.restartModal.showModal();
+  try {
+    const response = await fetch("/api/v1/system/components", { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (response.ok) {
+      restartOptions = payload;
+      renderRestartOptions();
+      if (!payload.enabled) {
+        restartStatus("El reinicio desde la plataforma está deshabilitado.", "bad");
+        return;
+      }
+      if (!payload.docker_available) {
+        restartStatus(
+          "Solo el backend está disponible. Para reiniciar dependencias, montá docker-compose.restart.yml.",
+          "warn"
+        );
+      }
+    }
+  } catch {
+    restartStatus("No se pudieron consultar los componentes; se ofrece el backend.", "warn");
+  }
+  els.restartConfirm.disabled = false;
+}
+
+function selectedRestartComponents() {
+  return [...els.restartOptions.querySelectorAll("[data-restart-component]")]
+    .filter((input) => input.checked && !input.disabled)
+    .map((input) => input.value);
+}
+
+async function waitForBackendAndReload() {
+  restartStatus("Backend reiniciando. Esperando a que vuelva a responder…", "warn");
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      const response = await fetch("/health/live", { cache: "no-store" });
+      if (response.ok) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      // Expected while the backend is down.
+    }
+  }
+  restartStatus("El backend no volvió a responder. Revisá los logs del contenedor.", "bad");
+}
+
+async function confirmRestart() {
+  const components = selectedRestartComponents();
+  if (!components.length) {
+    restartStatus("Seleccioná al menos un componente.", "bad");
+    return;
+  }
+  els.restartConfirm.disabled = true;
+  restartStatus("Ejecutando reinicio…", "warn");
+  try {
+    const response = await fetch("/api/v1/system/restart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ components, confirm: true }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      restartStatus(parseApiError(payload, response.status), "bad");
+      els.restartConfirm.disabled = false;
+      return;
+    }
+    if (payload.errors && Object.keys(payload.errors).length) {
+      const detail = Object.entries(payload.errors)
+        .map(([name, message]) => `${RESTART_LABELS[name] || name}: ${message}`)
+        .join(" ");
+      restartStatus(detail, "bad");
+      els.restartConfirm.disabled = false;
+      return;
+    }
+    if (components.includes("backend")) {
+      await waitForBackendAndReload();
+      return;
+    }
+    restartStatus(payload.detail || "Componentes reiniciados.", "ok");
+    setTimeout(() => els.restartModal.close(), 1200);
+  } catch {
+    restartStatus("No se pudo contactar al backend.", "bad");
+    els.restartConfirm.disabled = false;
+  }
+}
+
 /* --------------------------------------------------------------- settings --- */
 
 const SOURCE_LABELS = { override: "guardado", env: "entorno", default: "default" };
@@ -876,17 +1030,19 @@ function controlFor(item) {
     );
   }
   const numeric = item.kind === "int" || item.kind === "float";
+  const secret = item.kind === "secret";
   return el("input", {
     class: "setting-input",
-    type: numeric ? "number" : "text",
-    value: item.value ?? "",
+    type: secret ? "password" : numeric ? "number" : "text",
+    value: secret ? "" : (item.value ?? ""),
+    placeholder: secret ? "definir nueva clave (no se muestra)" : undefined,
     step: item.kind === "float" ? "0.1" : numeric ? "1" : undefined,
     min: item.minimum ?? undefined,
     max: item.maximum ?? undefined,
     "data-key": item.key,
     "data-kind": item.kind,
     "aria-label": item.label,
-    autocomplete: "off",
+    autocomplete: secret ? "new-password" : "off",
     spellcheck: "false",
   });
 }
@@ -1038,6 +1194,9 @@ function settingRow(item) {
     el("div", { class: "setting-control" }, [
       control || el("code", { class: "setting-value", text: readonlyValue }),
       ollama?.button,
+      item.secret
+        ? el("span", { class: "tag tag-default", text: item.configured ? "definida" : "no definida" })
+        : null,
       el("span", { class: `tag tag-${item.source}`, text: SOURCE_LABELS[item.source] || item.source }),
       item.restart_required ? el("span", { class: "tag tag-warn", text: "requiere reinicio" }) : null,
       item.source === "override" && item.editable
@@ -1106,9 +1265,87 @@ function renderDependencies() {
   );
 }
 
+function openwebuiStatusNode() {
+  return el("p", { class: "settings-status", role: "status", "aria-live": "polite" });
+}
+
+async function applyOpenWebUI(status) {
+  status.textContent = "Aplicando conexión en Open WebUI…";
+  status.dataset.tone = "warn";
+  try {
+    const response = await fetch("/api/v1/integrations/openwebui/apply", { method: "POST" });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      status.textContent = parseApiError(payload, response.status);
+      status.dataset.tone = "bad";
+      return;
+    }
+    status.textContent = payload.detail || "Conexión aplicada.";
+    status.dataset.tone = "ok";
+  } catch {
+    status.textContent = "No se pudo contactar al backend.";
+    status.dataset.tone = "bad";
+  }
+}
+
+function openwebuiPanel() {
+  const config = state.openwebui;
+  if (!config) return null;
+  const status = openwebuiStatusNode();
+  const apply = el(
+    "button",
+    {
+      class: "btn btn-primary btn-small",
+      type: "button",
+      disabled: !config.enabled,
+      on: { click: () => applyOpenWebUI(status) },
+    },
+    "Aplicar conexión a Open WebUI"
+  );
+  const link = el("a", {
+    class: "btn btn-quiet btn-small",
+    href: config.public_url,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    text: "Abrir Open WebUI",
+  });
+  return el("section", { class: "panel settings-group openwebui-panel" }, [
+    el("header", { class: "settings-group-head" }, [
+      el("h2", { text: "Conexión con Open WebUI" }),
+      el("p", {
+        class: "settings-group-desc",
+        text:
+          "Estos valores salen de la configuración del backend. Aplicarlos escribe la " +
+          "conexión OpenAI-compatible en Open WebUI sin cargarla a mano.",
+      }),
+    ]),
+    el("dl", { class: "integration-grid" }, [
+      el("dt", { text: "URL pública" }), el("dd", { text: config.public_url }),
+      el("dt", { text: "URL interna" }), el("dd", { text: config.base_url }),
+      el("dt", { text: "Endpoint OpenAI" }), el("dd", { text: config.openai_base_url }),
+      el("dt", { text: "Modelo" }), el("dd", { text: config.model }),
+      el("dt", { text: "API key del adaptador" }),
+      el("dd", { text: config.api_key_configured ? "definida" : "sin autenticación" }),
+      el("dt", { text: "API key de administración" }),
+      el("dd", { text: config.admin_api_key_configured ? "definida" : "no definida" }),
+    ]),
+    el("div", { class: "actions" }, [apply, link]),
+    el("p", {
+      class: "hint",
+      text:
+        "Si Open WebUI tiene autenticación, cargá OPENWEBUI_ADMIN_API_KEY en Configuración. " +
+        "El botón no modifica OLLAMA_BASE_URL ni reinicia servicios.",
+    }),
+    status,
+  ]);
+}
+
 function renderSettings() {
   if (!state.settings) return;
-  els.settingsGroups.replaceChildren(...state.settings.groups.map(settingGroup));
+  const nodes = state.settings.groups.map(settingGroup);
+  const integration = openwebuiPanel();
+  if (integration) nodes.push(integration);
+  els.settingsGroups.replaceChildren(...nodes);
   renderDependencies();
   updateSaveState();
 }
@@ -1161,6 +1398,12 @@ async function saveSettings() {
       parts.push(`Requiere reinicio: ${payload.requires_restart.join(", ")}`);
     }
     settingsStatus(`Guardado. ${parts.join(". ")}.`, payload.requires_restart.length ? "warn" : "ok");
+    if (payload.requires_restart.length) {
+      await openRestartModal(
+        ["backend"],
+        `Estos cambios requieren reiniciar el backend: ${payload.requires_restart.join(", ")}.`
+      );
+    }
   } catch {
     settingsStatus("No se pudo contactar al backend.", "bad");
     updateSaveState();
@@ -1186,13 +1429,19 @@ async function resetSetting(key) {
 async function loadSettings() {
   settingsStatus("Cargando configuración…");
   try {
-    const response = await fetch("/api/v1/settings", { cache: "no-store" });
+    const [response, integrationResponse] = await Promise.all([
+      fetch("/api/v1/settings", { cache: "no-store" }),
+      fetch("/api/v1/integrations/openwebui", { cache: "no-store" }),
+    ]);
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       settingsStatus(parseApiError(payload, response.status), "bad");
       return;
     }
     state.settings = payload;
+    state.openwebui = integrationResponse.ok
+      ? await integrationResponse.json().catch(() => null)
+      : null;
     renderSettings();
     const overrides = payload.overrides.length;
     settingsStatus(
@@ -1256,6 +1505,15 @@ function init() {
   els.refreshHealth.addEventListener("click", refreshHealth);
   els.settingsSave.addEventListener("click", saveSettings);
   els.settingsRefresh.addEventListener("click", loadSettings);
+  els.settingsRestart.addEventListener("click", () =>
+    openRestartModal(["backend"], "Reinicio manual solicitado desde Configuración.")
+  );
+  els.restartModalClose.addEventListener("click", () => els.restartModal.close());
+  els.restartCancel.addEventListener("click", () => els.restartModal.close());
+  els.restartConfirm.addEventListener("click", confirmRestart);
+  els.restartModal.addEventListener("click", (event) => {
+    if (event.target === els.restartModal) els.restartModal.close();
+  });
   agents = createAgentsController({
     els,
     state,
@@ -1282,6 +1540,7 @@ function init() {
   els.incidentsRefresh.addEventListener("click", () => incidents.loadIncidents());
   els.incidentForm.addEventListener("submit", incidents.createIncident);
   els.agentsRefresh.addEventListener("click", () => agents.loadAgents());
+  els.agentsNew.addEventListener("click", () => agents.startCreate());
   els.logModalClose.addEventListener("click", () => els.logModal.close());
   els.logModal.addEventListener("click", (event) => {
     if (event.target === els.logModal) els.logModal.close();

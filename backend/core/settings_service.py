@@ -8,6 +8,7 @@ import os
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+from pydantic import SecretStr
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -156,8 +157,12 @@ class SettingsService:
                 "Cambiarlas requiere editar el entorno y reiniciar."
             )
         coerced = {key: coerce_value(REGISTRY[key], raw) for key, raw in values.items()}
+        persisted = {
+            key: value.get_secret_value() if isinstance(value, SecretStr) else value
+            for key, value in coerced.items()
+        }
 
-        await self._store.upsert(coerced)
+        await self._store.upsert(persisted)
 
         applied: list[str] = []
         requires_restart: list[str] = []

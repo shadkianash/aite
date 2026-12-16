@@ -1,0 +1,13 @@
+# Optional override that allows the backend to restart stack services through
+# the Docker Engine API. Apply it only on trusted hosts:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.restart.yml up -d
+#
+# DOCKER_GID must match the group that owns /var/run/docker.sock on the host:
+#   stat -c '%g' /var/run/docker.sock
+services:
+  backend:
+    group_add:
+      - "${DOCKER_GID:-0}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

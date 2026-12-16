@@ -467,14 +467,18 @@ export function createIncidentsController({
       }
     });
     const meta = state.incidentChatMeta;
-    return el("section", { class: "panel chat-panel" }, [
-      el("h2", { text: "Chat con el especialista" }),
+    return el("section", { class: "panel chat-panel", id: "incident-chat" }, [
+      el("div", { class: "chat-head" }, [
+        el("h2", { text: "Chat con el agente del caso" }),
+        el("span", { class: "chat-badge", text: "Seguimiento" }),
+      ]),
       el("p", {
         class: "setting-desc",
         text:
-          "El agente recibe un resumen calculado sobre todos los eventos normalizados, el " +
-          "análisis previo y el historial. Si el contexto supera el límite configurado, " +
-          "se indica cuántos eventos quedaron fuera de la transcripción.",
+          "Conversá con el especialista que analizó este incidente. Recibe un resumen " +
+          "calculado sobre todos los eventos normalizados, el análisis previo y el historial. " +
+          "Si el contexto supera el límite configurado, se indica cuántos eventos quedaron " +
+          "fuera de la transcripción.",
       }),
       meta
         ? el("p", {
@@ -567,17 +571,35 @@ export function createIncidentsController({
           text: "Descargar informe",
         })
       : null;
+    const chatButton = el(
+      "button",
+      {
+        type: "button",
+        class: "btn btn-quiet",
+        on: {
+          click: () => {
+            document.getElementById("incident-chat")?.scrollIntoView({
+              behavior: "smooth",
+              block: "start",
+            });
+            document.getElementById("incident-chat-input")?.focus();
+          },
+        },
+      },
+      "Chatear con el agente"
+    );
 
     return el("section", { class: "panel" }, [
       el("h2", { text: "Análisis" }),
       el("p", {
         class: "setting-desc",
-        text: "El análisis determinista siempre corre. El especialista Cortex XDR es opcional y requiere Ollama con el modelo configurado.",
+        text: "El análisis determinista siempre corre. El especialista es opcional y requiere Ollama con el modelo configurado. Después podés seguir el caso en el chat.",
       }),
       el("div", { class: "analysis-controls" }, [
         el("label", { class: "check-label" }, [includeAgent, "Ejecutar especialista (Ollama)"]),
         el("label", { class: "version-label" }, ["Versión", version]),
         button,
+        chatButton,
         report,
       ]),
       status,
@@ -615,8 +637,8 @@ export function createIncidentsController({
         noticeNode(),
         uploadPanel(detail),
         filesPanel(detail),
-        chatPanel(detail),
         analysisPanel(detail),
+        chatPanel(detail),
       ].filter(Boolean)
     );
   }

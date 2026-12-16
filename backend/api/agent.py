@@ -63,6 +63,7 @@ async def query_agent(
                 client_id=payload.client_id,
                 attachments=tuple(payload.attachments),
                 history=history,
+                strategy=payload.strategy,
             )
         )
     except OllamaUnavailableError:
@@ -84,6 +85,7 @@ async def query_agent(
         technology=outcome.technology,
         technology_label=outcome.technology_label,
         specialist=outcome.specialist,
+        specialists=list(outcome.specialists),
         message=outcome.message,
         report=outcome.report,
         warnings=list(outcome.warnings),

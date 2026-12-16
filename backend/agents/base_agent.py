@@ -18,6 +18,12 @@ from typing import Any, ClassVar, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from backend.agents.skills import (
+    DOCUMENTATION_SEARCH,
+    INCIDENT_CONTEXT,
+    VENDOR_SEARCH,
+    WEB_SEARCH,
+)
 from backend.agents.tooling import ToolExecutionError, ToolRegistry
 from backend.config import Settings
 from backend.core.clients.ollama import ChatMessage, OllamaClient
@@ -129,14 +135,34 @@ class BaseSpecialist(ABC):
         return messages
 
     async def chat(self, request: SpecialistRequest) -> str:
+        logger.debug(
+            "Specialist chat request",
+            extra={
+                "event": "specialist_chat_request",
+                "specialist": self.key,
+                "query": request.query,
+                "history_turns": len(request.history),
+                "context_chars": len(request.context),
+                "attachments": list(request.attachments),
+            },
+        )
         context = await self.collect_context(request)
         messages = self.build_chat_messages(request, context)
-        return await self._llm.chat(
+        response = await self._llm.chat(
             messages,
             model=self._settings.ollama_chat_model,
             temperature=self._settings.ollama_temperature,
             num_ctx=self._settings.ollama_num_ctx,
         )
+        logger.debug(
+            "Specialist chat response",
+            extra={
+                "event": "specialist_chat_response",
+                "specialist": self.key,
+                "response_chars": len(response),
+            },
+        )
+        return response
 
     @property
     def report_model(self) -> type[DiagnosticReport]:
@@ -153,29 +179,80 @@ class BaseSpecialist(ABC):
 
     async def collect_context(self, request: SpecialistRequest) -> dict[str, Any]:
         context: dict[str, Any] = {"attachments": list(request.attachments)}
-        if not request.incident_id:
-            return context
+        if request.incident_id and INCIDENT_CONTEXT in self._tools:
+            try:
+                context["incident"] = await self._tools.run(
+                    INCIDENT_CONTEXT,
+                    incident_id=request.incident_id,
+                    client_id=request.client_id,
+                )
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Incident context tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["incident"] = {"found": False, "reason": "tool_error"}
 
-        if "get_incident_context" not in self._tools:
-            context["incident"] = {"found": False, "reason": "tool_not_available"}
-            return context
+        if DOCUMENTATION_SEARCH in self._tools:
+            try:
+                context["documentation"] = await self._tools.run(
+                    DOCUMENTATION_SEARCH,
+                    query=request.query,
+                    technology=self.key,
+                )
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Documentation tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["documentation"] = {
+                    "available": False,
+                    "reason": "tool_error",
+                    "results": [],
+                }
 
-        try:
-            context["incident"] = await self._tools.run(
-                "get_incident_context",
-                incident_id=request.incident_id,
-                client_id=request.client_id,
-            )
-        except ToolExecutionError as exc:
-            logger.warning(
-                "Incident context tool failed",
-                extra={"specialist": self.key, "error": str(exc)},
-            )
-            context["incident"] = {"found": False, "reason": "tool_error"}
+        if WEB_SEARCH in self._tools:
+            try:
+                context["web_search"] = await self._tools.run(WEB_SEARCH, query=request.query)
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Web search tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["web_search"] = {
+                    "enabled": False,
+                    "reason": "tool_error",
+                    "results": [],
+                }
+
+        if VENDOR_SEARCH in self._tools:
+            try:
+                context["vendor_search"] = await self._tools.run(VENDOR_SEARCH, query=request.query)
+            except ToolExecutionError as exc:
+                logger.warning(
+                    "Vendor search tool failed",
+                    extra={"specialist": self.key, "error": str(exc)},
+                )
+                context["vendor_search"] = {
+                    "enabled": False,
+                    "reason": "tool_error",
+                    "results": [],
+                }
         return context
 
     async def run(self, request: SpecialistRequest) -> SpecialistResult:
         started = time.perf_counter()
+        logger.debug(
+            "Specialist run request",
+            extra={
+                "event": "specialist_run_request",
+                "specialist": self.key,
+                "query": request.query,
+                "history_turns": len(request.history),
+                "context_chars": len(request.context),
+                "attachments": list(request.attachments),
+            },
+        )
         initial: SpecialistState = {
             "request": request,
             "attempts": 0,
@@ -186,21 +263,35 @@ class BaseSpecialist(ABC):
         warnings = tuple(final.get("warnings") or [])
 
         if final.get("report"):
-            return SpecialistResult(
+            result = SpecialistResult(
                 status="completed",
                 report=self.report_model.model_validate(final["report"]),
                 model=self._settings.ollama_chat_model,
                 latency_ms=elapsed_ms,
                 warnings=warnings,
             )
-        return SpecialistResult(
-            status="failed",
-            report=None,
-            model=self._settings.ollama_chat_model,
-            latency_ms=elapsed_ms,
-            warnings=warnings,
-            error=final.get("error") or "unknown_error",
+        else:
+            result = SpecialistResult(
+                status="failed",
+                report=None,
+                model=self._settings.ollama_chat_model,
+                latency_ms=elapsed_ms,
+                warnings=warnings,
+                error=final.get("error") or "unknown_error",
+            )
+        logger.debug(
+            "Specialist run outcome",
+            extra={
+                "event": "specialist_run_outcome",
+                "specialist": self.key,
+                "status": result.status,
+                "attempts": final.get("attempts"),
+                "warnings": list(result.warnings),
+                "error": result.error,
+                "latency_ms": result.latency_ms,
+            },
         )
+        return result
 
     def _build_graph(self):
         graph = StateGraph(SpecialistState)
