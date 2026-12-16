@@ -122,7 +122,11 @@ async def test_ollama_connection(
     base_url = _validate_ollama_url(raw_url)
 
     timeout = min(float(request.app.state.settings.ollama_timeout_seconds), 10.0)
-    client = OllamaClient(base_url, timeout_seconds=timeout)
+    client = OllamaClient(
+        base_url,
+        timeout_seconds=timeout,
+        max_payload_chars=request.app.state.settings.debug_log_payload_max_chars,
+    )
     started = time.perf_counter()
 
     def result(

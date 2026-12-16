@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from backend.config import Settings
+from backend.core.http_logging import build_http_event_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,13 @@ async def apply_openwebui_config(settings: Settings) -> tuple[bool, str]:
     if settings.openwebui_admin_api_key:
         headers["Authorization"] = f"Bearer {settings.openwebui_admin_api_key.get_secret_value()}"
     try:
-        async with httpx.AsyncClient(timeout=settings.openwebui_timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=settings.openwebui_timeout_seconds,
+            event_hooks=build_http_event_hooks(
+                "openwebui",
+                max_payload_chars=settings.debug_log_payload_max_chars,
+            ),
+        ) as client:
             response = await client.post(
                 url,
                 json={"config": build_openwebui_config(settings)},

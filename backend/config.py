@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     environment: Literal["development", "staging", "production"] = "development"
     log_level: LogLevel = "INFO"
     log_format: Literal["json", "console"] = "json"
+    # Maximum characters of request/response payload written by DEBUG tracing.
+    # Zero disables text truncation; binary and multipart bodies are summarized.
+    debug_log_payload_max_chars: int = Field(default=50000, ge=0)
 
     api_host: str = "0.0.0.0"
     api_port: int = Field(default=8000, ge=1, le=65535)
@@ -85,6 +88,16 @@ class Settings(BaseSettings):
     web_search_api_key: SecretStr | None = None
     web_search_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
     web_search_max_results: int = Field(default=5, ge=1, le=20)
+
+    # --- Per-agent vendor site search ---
+    vendor_search_allow_private: bool = False
+    vendor_search_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+    vendor_search_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
+
+    # --- Platform restart ---
+    restart_enabled: bool = True
+    docker_socket_path: str = "/var/run/docker.sock"
+    docker_compose_project: str = "technical-support-agent"
 
     # --- Open WebUI integration ---
     openwebui_enabled: bool = True

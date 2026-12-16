@@ -136,6 +136,21 @@ class Supervisor:
 
     async def handle(self, request: SupervisorRequest) -> SupervisorOutcome:
         started = time.perf_counter()
+        logger.debug(
+            "Agent supervisor request",
+            extra={
+                "event": "agent_supervisor_request",
+                "query": request.query,
+                "incident_id": request.incident_id,
+                "client_id": request.client_id,
+                "attachments": list(request.attachments),
+                "mode": request.mode,
+                "strategy": request.strategy,
+                "technology_hint": request.technology_hint,
+                "history_turns": len(request.history),
+                "context_chars": len(request.context),
+            },
+        )
         initial: SupervisorState = {
             "query": request.query,
             "incident_id": request.incident_id,
@@ -151,7 +166,7 @@ class Supervisor:
             "warnings": [],
         }
         final: SupervisorState = await self._graph.ainvoke(initial)
-        return SupervisorOutcome(
+        outcome = SupervisorOutcome(
             status=final.get("status") or "failed",
             technology=final.get("technology"),
             technology_label=final.get("technology_label"),
@@ -164,6 +179,22 @@ class Supervisor:
             classification_source=final.get("classification_source") or "none",
             specialists=tuple(final.get("specialists") or ()),
         )
+        logger.debug(
+            "Agent supervisor outcome",
+            extra={
+                "event": "agent_supervisor_outcome",
+                "status": outcome.status,
+                "technology": outcome.technology,
+                "technology_label": outcome.technology_label,
+                "specialist": outcome.specialist,
+                "specialists": list(outcome.specialists),
+                "classification_source": outcome.classification_source,
+                "warnings": list(outcome.warnings),
+                "model": outcome.model,
+                "latency_ms": outcome.latency_ms,
+            },
+        )
+        return outcome
 
     async def _classify(self, state: SupervisorState) -> SupervisorState:
         warnings = list(state.get("warnings") or [])
@@ -229,13 +260,24 @@ class Supervisor:
                 f"{selected.label} por sobre {others}."
             )
 
-        return {
+        result = {
             "technology": selected.key,
             "technology_label": selected.label,
             "candidates": implemented,
             "classification_source": detection.source,
             "warnings": warnings,
         }
+        logger.debug(
+            "Agent technology classified",
+            extra={
+                "event": "agent_technology_classified",
+                "technology": selected.key,
+                "technology_label": selected.label,
+                "candidates": implemented,
+                "classification_source": detection.source,
+            },
+        )
+        return result
 
     def _route(
         self, state: SupervisorState
@@ -248,8 +290,21 @@ class Supervisor:
         strategy = state.get("strategy") or "auto"
         candidates = state.get("candidates") or []
         if strategy == "swarm" or (strategy == "auto" and len(candidates) > 1):
-            return "swarm"
-        return "specialist"
+            route = "swarm"
+        else:
+            route = "specialist"
+        logger.debug(
+            "Agent route selected",
+            extra={
+                "event": "agent_route_selected",
+                "technology": technology,
+                "mode": state.get("mode"),
+                "strategy": strategy,
+                "candidates": candidates,
+                "route": route,
+            },
+        )
+        return route
 
     async def _run_specialist(self, state: SupervisorState) -> SupervisorState:
         technology = state.get("technology")
@@ -257,6 +312,14 @@ class Supervisor:
         if specialist is None:  # defensive: routing already guarantees this
             return await self._unsupported(state)
 
+        logger.debug(
+            "Agent specialist started",
+            extra={
+                "event": "agent_specialist_started",
+                "specialist": specialist.key,
+                "mode": "diagnose",
+            },
+        )
         result = await specialist.run(
             SpecialistRequest(
                 query=state["query"],
@@ -302,6 +365,10 @@ class Supervisor:
         if not keys:
             return await self._unsupported(state)
 
+        logger.debug(
+            "Agent swarm started",
+            extra={"event": "agent_swarm_started", "specialists": keys},
+        )
         request = SpecialistRequest(
             query=state["query"],
             incident_id=state.get("incident_id"),
@@ -426,6 +493,15 @@ class Supervisor:
         if specialist is None:  # defensive: routing already guarantees this
             return await self._unsupported(state)
 
+        logger.debug(
+            "Agent specialist chat started",
+            extra={
+                "event": "agent_specialist_chat_started",
+                "specialist": specialist.key,
+                "history_turns": len(state.get("history") or []),
+                "context_chars": len(state.get("context") or ""),
+            },
+        )
         message = await specialist.chat(
             SpecialistRequest(
                 query=state["query"],

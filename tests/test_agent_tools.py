@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from backend.agents.skills import (
     DEFAULT_TOOL_NAMES,
     DOCUMENTATION_SEARCH,
+    VENDOR_SEARCH,
     WEB_SEARCH,
     DocumentationSearchTool,
     WebSearchTool,
@@ -103,11 +104,11 @@ def test_registry_contains_selected_tools(make_settings):
     database = Database("postgresql+psycopg://tsa:test@127.0.0.1:1/test")
     try:
         registry = build_tool_registry(
-            [*DEFAULT_TOOL_NAMES, WEB_SEARCH],
+            [*DEFAULT_TOOL_NAMES, WEB_SEARCH, VENDOR_SEARCH],
             database=database,
             retriever=None,
             settings=make_settings(),
         )
-        assert set(registry.names()) == {*DEFAULT_TOOL_NAMES, WEB_SEARCH}
+        assert set(registry.names()) == {*DEFAULT_TOOL_NAMES, WEB_SEARCH, VENDOR_SEARCH}
     finally:
         asyncio.run(database.close())

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.agents.registry import build_specialists
 from backend.agents.supervisor import Supervisor
 from backend.api.agent import router as agent_router
+from backend.api.agent_knowledge import router as agent_knowledge_router
 from backend.api.agents import router as agents_router
 from backend.api.chat import router as chat_router
 from backend.api.health import router as health_router
@@ -24,6 +25,7 @@ from backend.api.integrations import router as integrations_router
 from backend.api.openai import router as openai_router
 from backend.api.reports import router as reports_router
 from backend.api.settings import router as settings_router
+from backend.api.system import router as system_router
 from backend.api.uploads import router as uploads_router
 from backend.config import Settings, get_settings
 from backend.core.clients.ollama import OllamaClient
@@ -31,8 +33,13 @@ from backend.core.clients.qdrant import QdrantVectorStore
 from backend.core.db import Database
 from backend.core.health import build_health_service
 from backend.core.logging import configure_logging
-from backend.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from backend.core.middleware import (
+    RequestContextMiddleware,
+    RequestDebugLoggingMiddleware,
+    SecurityHeadersMiddleware,
+)
 from backend.core.settings_service import DatabaseSettingsStore, SettingsService
+from backend.knowledge.agent_docs import AgentKnowledgeService
 from backend.knowledge.embeddings import OllamaEmbedder
 from backend.knowledge.retrieval import KnowledgeRetriever
 
@@ -69,14 +76,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         api_key=settings.qdrant_api_key.get_secret_value() if settings.qdrant_api_key else None,
         timeout_seconds=settings.qdrant_timeout_seconds,
         prefer_grpc=settings.qdrant_prefer_grpc,
+        max_payload_chars=settings.debug_log_payload_max_chars,
     )
-    ollama = OllamaClient(settings.ollama_base_url, timeout_seconds=settings.ollama_timeout_seconds)
+    ollama = OllamaClient(
+        settings.ollama_base_url,
+        timeout_seconds=settings.ollama_timeout_seconds,
+        max_payload_chars=settings.debug_log_payload_max_chars,
+    )
 
     app.state.qdrant = qdrant
     app.state.ollama = ollama
-    app.state.retriever = KnowledgeRetriever(
-        qdrant, OllamaEmbedder(ollama, settings.ollama_embedding_model)
-    )
+    embedder = OllamaEmbedder(ollama, settings.ollama_embedding_model)
+    app.state.embedder = embedder
+    app.state.retriever = KnowledgeRetriever(qdrant, embedder)
+    app.state.knowledge_service = AgentKnowledgeService(qdrant, embedder)
     app.state.health_service = build_health_service(
         settings, database=database, qdrant=qdrant, ollama=ollama
     )
@@ -132,6 +145,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
 
+    app.add_middleware(
+        RequestDebugLoggingMiddleware,
+        max_payload_chars=settings.debug_log_payload_max_chars,
+    )
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     if settings.cors_origins:
@@ -147,11 +164,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(openai_router)
     app.include_router(agent_router)
     app.include_router(agents_router)
+    app.include_router(agent_knowledge_router)
     app.include_router(chat_router)
     app.include_router(incidents_router)
     app.include_router(uploads_router)
     app.include_router(reports_router)
     app.include_router(settings_router)
+    app.include_router(system_router)
     app.include_router(integrations_router)
 
     if settings.serve_ui:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backend.agents.skills import DEFAULT_TOOL_NAMES, WEB_SEARCH
+from backend.agents.skills import DEFAULT_TOOL_NAMES, VENDOR_SEARCH, WEB_SEARCH
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +22,7 @@ class BuiltinProfile:
     tools: tuple[str, ...]
 
 
-CORTEX_TOOLS = (*DEFAULT_TOOL_NAMES, WEB_SEARCH)
+CORTEX_TOOLS = (*DEFAULT_TOOL_NAMES, WEB_SEARCH, VENDOR_SEARCH)
 
 WINDOWS_PROMPT = """Sos un especialista senior en sistemas operativos Microsoft Windows y
 Windows Server. Diagnosticás problemas de arranque, servicios, controladores, actualizaciones,

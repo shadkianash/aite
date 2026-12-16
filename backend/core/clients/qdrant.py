@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from qdrant_client import AsyncQdrantClient
 
+from backend.core.http_logging import build_http_event_hooks
+
 
 class QdrantVectorStore:
     """Thin wrapper around the async Qdrant client.
@@ -19,6 +21,7 @@ class QdrantVectorStore:
         api_key: str | None = None,
         timeout_seconds: float = 10.0,
         prefer_grpc: bool = False,
+        max_payload_chars: int = 50000,
     ) -> None:
         self.url = url
         self._client = AsyncQdrantClient(
@@ -26,6 +29,7 @@ class QdrantVectorStore:
             api_key=api_key,
             timeout=max(1, int(round(timeout_seconds))),
             prefer_grpc=prefer_grpc,
+            event_hooks=build_http_event_hooks("qdrant", max_payload_chars=max_payload_chars),
         )
 
     @property

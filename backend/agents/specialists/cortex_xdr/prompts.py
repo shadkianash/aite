@@ -58,6 +58,7 @@ def build_messages(
     context: dict[str, Any],
     *,
     max_context_chars: int,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> list[ChatMessage]:
     context_json = json.dumps(context, ensure_ascii=False, indent=2, default=str)
     if len(context_json) > max_context_chars:
@@ -72,7 +73,7 @@ def build_messages(
         "inventes evidencia: indicá qué información necesitás."
     )
 
-    messages = [ChatMessage(role="system", content=SYSTEM_PROMPT)]
+    messages = [ChatMessage(role="system", content=system_prompt)]
     for turn in request.history:
         role = turn.get("role")
         content = turn.get("content", "")

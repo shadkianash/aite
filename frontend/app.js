@@ -72,6 +72,15 @@ const els = {
   agentWizard: $("agent-wizard"),
   agentList: $("agent-list"),
   agentsRefresh: $("agents-refresh-btn"),
+  agentsNew: $("agents-new-btn"),
+  settingsRestart: $("settings-restart-btn"),
+  restartModal: $("restart-modal"),
+  restartModalMessage: $("restart-modal-message"),
+  restartOptions: $("restart-options"),
+  restartStatus: $("restart-status"),
+  restartModalClose: $("restart-modal-close"),
+  restartCancel: $("restart-cancel-btn"),
+  restartConfirm: $("restart-confirm-btn"),
 };
 
 let incidents = null;
@@ -812,6 +821,150 @@ async function refreshHealth() {
   }
 }
 
+/* --------------------------------------------------------------- restart --- */
+
+const RESTART_LABELS = {
+  backend: "Backend (API y agentes)",
+  postgres: "PostgreSQL",
+  qdrant: "Qdrant",
+  ollama: "Ollama",
+  "open-webui": "Open WebUI",
+};
+let restartOptions = null;
+let restartDefault = ["backend"];
+
+function restartStatus(message, tone = "") {
+  els.restartStatus.textContent = message;
+  if (tone) els.restartStatus.dataset.tone = tone;
+  else delete els.restartStatus.dataset.tone;
+}
+
+function renderRestartOptions() {
+  const selected = new Set(restartDefault);
+  const items = restartOptions?.items || [
+    { name: "backend", label: RESTART_LABELS.backend, available: true, requires_docker: false },
+  ];
+  els.restartOptions.replaceChildren(
+    ...items.map((item) =>
+      el("label", { class: `tool-choice${item.available ? "" : " is-disabled"}` }, [
+        el("input", {
+          type: "checkbox",
+          class: "setting-check",
+          value: item.name,
+          checked: selected.has(item.name),
+          disabled: !item.available,
+          "data-restart-component": item.name,
+        }),
+        el("span", { class: "tool-choice-body" }, [
+          el("span", { class: "tool-choice-name", text: RESTART_LABELS[item.name] || item.name }),
+          el("span", {
+            class: "tool-choice-desc",
+            text: item.requires_docker
+              ? item.available
+                ? "Requiere acceso al socket Docker."
+                : "No disponible: montá docker-compose.restart.yml y configurá DOCKER_GID."
+              : "Se reinicia solo; Docker lo vuelve a levantar.",
+          }),
+        ]),
+      ])
+    )
+  );
+}
+
+async function openRestartModal(components = ["backend"], reason = "") {
+  restartDefault = components;
+  els.restartModalMessage.textContent =
+    reason || "Los cambios quedaron guardados. Elegí los componentes que querés reiniciar.";
+  restartStatus("");
+  els.restartConfirm.disabled = true;
+  renderRestartOptions();
+  els.restartModal.showModal();
+  try {
+    const response = await fetch("/api/v1/system/components", { cache: "no-store" });
+    const payload = await response.json().catch(() => null);
+    if (response.ok) {
+      restartOptions = payload;
+      renderRestartOptions();
+      if (!payload.enabled) {
+        restartStatus("El reinicio desde la plataforma está deshabilitado.", "bad");
+        return;
+      }
+      if (!payload.docker_available) {
+        restartStatus(
+          "Solo el backend está disponible. Para reiniciar dependencias, montá docker-compose.restart.yml.",
+          "warn"
+        );
+      }
+    }
+  } catch {
+    restartStatus("No se pudieron consultar los componentes; se ofrece el backend.", "warn");
+  }
+  els.restartConfirm.disabled = false;
+}
+
+function selectedRestartComponents() {
+  return [...els.restartOptions.querySelectorAll("[data-restart-component]")]
+    .filter((input) => input.checked && !input.disabled)
+    .map((input) => input.value);
+}
+
+async function waitForBackendAndReload() {
+  restartStatus("Backend reiniciando. Esperando a que vuelva a responder…", "warn");
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try {
+      const response = await fetch("/health/live", { cache: "no-store" });
+      if (response.ok) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      // Expected while the backend is down.
+    }
+  }
+  restartStatus("El backend no volvió a responder. Revisá los logs del contenedor.", "bad");
+}
+
+async function confirmRestart() {
+  const components = selectedRestartComponents();
+  if (!components.length) {
+    restartStatus("Seleccioná al menos un componente.", "bad");
+    return;
+  }
+  els.restartConfirm.disabled = true;
+  restartStatus("Ejecutando reinicio…", "warn");
+  try {
+    const response = await fetch("/api/v1/system/restart", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ components, confirm: true }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      restartStatus(parseApiError(payload, response.status), "bad");
+      els.restartConfirm.disabled = false;
+      return;
+    }
+    if (payload.errors && Object.keys(payload.errors).length) {
+      const detail = Object.entries(payload.errors)
+        .map(([name, message]) => `${RESTART_LABELS[name] || name}: ${message}`)
+        .join(" ");
+      restartStatus(detail, "bad");
+      els.restartConfirm.disabled = false;
+      return;
+    }
+    if (components.includes("backend")) {
+      await waitForBackendAndReload();
+      return;
+    }
+    restartStatus(payload.detail || "Componentes reiniciados.", "ok");
+    setTimeout(() => els.restartModal.close(), 1200);
+  } catch {
+    restartStatus("No se pudo contactar al backend.", "bad");
+    els.restartConfirm.disabled = false;
+  }
+}
+
 /* --------------------------------------------------------------- settings --- */
 
 const SOURCE_LABELS = { override: "guardado", env: "entorno", default: "default" };
@@ -1245,6 +1398,12 @@ async function saveSettings() {
       parts.push(`Requiere reinicio: ${payload.requires_restart.join(", ")}`);
     }
     settingsStatus(`Guardado. ${parts.join(". ")}.`, payload.requires_restart.length ? "warn" : "ok");
+    if (payload.requires_restart.length) {
+      await openRestartModal(
+        ["backend"],
+        `Estos cambios requieren reiniciar el backend: ${payload.requires_restart.join(", ")}.`
+      );
+    }
   } catch {
     settingsStatus("No se pudo contactar al backend.", "bad");
     updateSaveState();
@@ -1346,6 +1505,15 @@ function init() {
   els.refreshHealth.addEventListener("click", refreshHealth);
   els.settingsSave.addEventListener("click", saveSettings);
   els.settingsRefresh.addEventListener("click", loadSettings);
+  els.settingsRestart.addEventListener("click", () =>
+    openRestartModal(["backend"], "Reinicio manual solicitado desde Configuración.")
+  );
+  els.restartModalClose.addEventListener("click", () => els.restartModal.close());
+  els.restartCancel.addEventListener("click", () => els.restartModal.close());
+  els.restartConfirm.addEventListener("click", confirmRestart);
+  els.restartModal.addEventListener("click", (event) => {
+    if (event.target === els.restartModal) els.restartModal.close();
+  });
   agents = createAgentsController({
     els,
     state,
@@ -1372,6 +1540,7 @@ function init() {
   els.incidentsRefresh.addEventListener("click", () => incidents.loadIncidents());
   els.incidentForm.addEventListener("submit", incidents.createIncident);
   els.agentsRefresh.addEventListener("click", () => agents.loadAgents());
+  els.agentsNew.addEventListener("click", () => agents.startCreate());
   els.logModalClose.addEventListener("click", () => els.logModal.close());
   els.logModal.addEventListener("click", (event) => {
     if (event.target === els.logModal) els.logModal.close();

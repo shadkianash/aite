@@ -16,8 +16,10 @@ import httpx
 
 from backend.agents.specialists.cortex_xdr.tools import IncidentContextTool
 from backend.agents.tooling import ToolRegistry
+from backend.agents.vendor_search import AgentSearchConfig, VendorSiteSearchTool
 from backend.config import Settings
 from backend.core.db import Database
+from backend.core.http_logging import build_http_event_hooks
 from backend.knowledge.retrieval import KnowledgeRetriever
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,7 @@ logger = logging.getLogger(__name__)
 INCIDENT_CONTEXT = "get_incident_context"
 DOCUMENTATION_SEARCH = "search_documentation"
 WEB_SEARCH = "search_web"
+VENDOR_SEARCH = "search_vendor_sites"
 
 DEFAULT_TOOL_NAMES: tuple[str, ...] = (INCIDENT_CONTEXT, DOCUMENTATION_SEARCH)
 
@@ -52,6 +55,12 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         WEB_SEARCH,
         "Búsqueda web",
         "Consulta un SearXNG configurado. Está deshabilitada hasta definir WEB_SEARCH_URL.",
+        requires_configuration=True,
+    ),
+    ToolDefinition(
+        VENDOR_SEARCH,
+        "Sitios de fabricantes",
+        "Consulta URLs específicas configuradas por agente, con login opcional.",
         requires_configuration=True,
     ),
 )
@@ -130,7 +139,13 @@ class WebSearchTool:
             headers["X-API-Key"] = self._settings.web_search_api_key.get_secret_value()
         try:
             timeout = self._settings.web_search_timeout_seconds
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                event_hooks=build_http_event_hooks(
+                    "web_search",
+                    max_payload_chars=self._settings.debug_log_payload_max_chars,
+                ),
+            ) as client:
                 response = await client.get(
                     endpoint,
                     params={
@@ -179,6 +194,7 @@ def build_tool_registry(
     database: Database,
     retriever: KnowledgeRetriever | None,
     settings: Settings,
+    search_config: AgentSearchConfig | None = None,
 ) -> ToolRegistry:
     tools: list[Any] = []
     for name in normalize_tool_names(names):
@@ -188,4 +204,6 @@ def build_tool_registry(
             tools.append(DocumentationSearchTool(retriever))
         elif name == WEB_SEARCH:
             tools.append(WebSearchTool(settings))
+        elif name == VENDOR_SEARCH:
+            tools.append(VendorSiteSearchTool(settings, search_config))
     return ToolRegistry(tools)

@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 import httpx
 
+from backend.core.http_logging import build_http_event_hooks
+
 
 class OllamaError(RuntimeError):
     """Base error for Ollama interactions."""
@@ -39,9 +41,19 @@ class ChatMessage:
 
 
 class OllamaClient:
-    def __init__(self, base_url: str, *, timeout_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        timeout_seconds: float = 60.0,
+        max_payload_chars: int = 50000,
+    ) -> None:
         self.base_url = base_url
-        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout_seconds)
+        self._client = httpx.AsyncClient(
+            base_url=base_url,
+            timeout=timeout_seconds,
+            event_hooks=build_http_event_hooks("ollama", max_payload_chars=max_payload_chars),
+        )
 
     async def list_models(self) -> list[OllamaModel]:
         response = await self._client.get("/api/tags")

@@ -71,6 +71,7 @@ def test_create_list_route_and_delete_configurable_agent(make_settings, fake_oll
                 "get_incident_context",
                 "search_documentation",
                 "search_web",
+                "search_vendor_sites",
             }
 
             listing = client.get("/api/v1/agents")
@@ -96,5 +97,48 @@ def test_create_list_route_and_delete_configurable_agent(make_settings, fake_oll
             assert deleted.status_code == 204
             keys_after = {item["key"] for item in client.get("/api/v1/agents").json()["items"]}
             assert key not in keys_after
+    finally:
+        _cleanup(key)
+
+
+def test_edit_builtin_profile_and_reset(make_settings, fake_ollama):
+    key = "windows"
+    settings = make_settings(
+        database_url=TEST_DATABASE_URL,
+        qdrant_url="http://127.0.0.1:9",
+        ollama_base_url=fake_ollama.base_url,
+    )
+    app = create_app(settings)
+    _cleanup(key)
+    try:
+        with TestClient(app) as client:
+            edited = client.patch(
+                f"/api/v1/agents/{key}",
+                json={
+                    "label": "Windows personalizado",
+                    "system_prompt": "Prompt editado",
+                    "search_urls": ["https://learn.microsoft.com/windows/"],
+                    "search_auth_type": "none",
+                    "search_result_selector": "main article",
+                },
+            )
+            assert edited.status_code == 200, edited.text
+            body = edited.json()
+            assert body["overridden"] is True
+            assert body["label"] == "Windows personalizado"
+            assert body["search_urls"] == ["https://learn.microsoft.com/windows/"]
+            assert body["search_result_selector"] == "main article"
+
+            listing = client.get("/api/v1/agents").json()["items"]
+            windows = next(item for item in listing if item["key"] == key)
+            assert windows["overridden"] is True
+            assert windows["label"] == "Windows personalizado"
+
+            reset = client.delete(f"/api/v1/agents/{key}")
+            assert reset.status_code == 204
+            listing = client.get("/api/v1/agents").json()["items"]
+            windows = next(item for item in listing if item["key"] == key)
+            assert windows["overridden"] is False
+            assert windows["label"] == "Microsoft Windows"
     finally:
         _cleanup(key)
