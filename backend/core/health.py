@@ -11,7 +11,7 @@ from enum import Enum
 from typing import Protocol
 
 from backend.config import Settings
-from backend.core.clients.ollama import OllamaClient
+from backend.core.clients.llm import LLMClient
 from backend.core.clients.qdrant import QdrantVectorStore
 from backend.core.db import Database
 
@@ -76,11 +76,17 @@ class QdrantProbe:
         return ProbeResult(detail=f"{len(collections)} collection(s)")
 
 
-class OllamaProbe:
-    name = "ollama"
+class LLMProbe:
     critical = False
 
-    def __init__(self, client: OllamaClient, *, required_models: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        *,
+        name: str = "ollama",
+        required_models: Sequence[str] = (),
+    ) -> None:
+        self.name = name
         self._client = client
         self._required_models = tuple(required_models)
 
@@ -162,21 +168,31 @@ def _describe_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {message[:200]}" if message else type(exc).__name__
 
 
+# Backwards-compatible name used by callers that only know Ollama.
+OllamaProbe = LLMProbe
+
+
 def build_health_service(
     settings: Settings,
     *,
     database: Database,
     qdrant: QdrantVectorStore,
-    ollama: OllamaClient,
+    llm: LLMClient | None = None,
+    ollama: LLMClient | None = None,
 ) -> HealthService:
+    client = llm or ollama
+    if client is None:
+        raise ValueError("build_health_service requires llm or ollama")
+    provider = settings.llm_provider
+    if provider == "openrouter":
+        required = (settings.llm_model,) if settings.llm_model else ()
+    else:
+        required = (settings.ollama_chat_model, settings.ollama_embedding_model)
     return HealthService(
         [
             PostgresProbe(database),
             QdrantProbe(qdrant),
-            OllamaProbe(
-                ollama,
-                required_models=(settings.ollama_chat_model, settings.ollama_embedding_model),
-            ),
+            LLMProbe(client, name=provider, required_models=required),
         ],
         timeout_seconds=settings.health_check_timeout_seconds,
     )

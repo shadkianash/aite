@@ -73,3 +73,27 @@ class OllamaConnectionTestResult(BaseModel):
     latency_ms: float
     models: list[OllamaModelInfo] = Field(default_factory=list)
     detail: str
+
+
+class LLMModelInfo(BaseModel):
+    name: str
+    context_length: int | None = None
+    modified_at: str | None = None
+
+
+class OpenRouterConnectionTestRequest(BaseModel):
+    base_url: str | None = Field(default=None, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=4096)
+    model: str | None = Field(default=None, max_length=300)
+
+
+class OpenRouterConnectionTestResult(BaseModel):
+    ok: bool
+    provider: Literal["openrouter"] = "openrouter"
+    base_url: str
+    latency_ms: float
+    models: list[LLMModelInfo] = Field(default_factory=list)
+    detail: str
+    model: str | None = None
+    model_available: bool | None = None
+    transaction: dict[str, Any] | None = None

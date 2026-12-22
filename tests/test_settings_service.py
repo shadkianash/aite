@@ -33,7 +33,9 @@ def test_snapshot_lists_every_setting_and_hides_secrets(make_settings):
         "api",
         "database",
         "qdrant",
+        "llm",
         "ollama",
+        "openrouter",
         "agent",
         "tools",
         "openwebui",
@@ -51,6 +53,10 @@ def test_snapshot_lists_every_setting_and_hides_secrets(make_settings):
     assert items["ollama_temperature"]["editable"] is True
     assert items["ollama_base_url"]["editable"] is True
     assert items["ollama_base_url"]["restart_required"] is True
+    assert items["llm_provider"]["value"] == "ollama"
+    assert items["llm_provider"]["choices"] == ["ollama", "openrouter"]
+    assert items["openrouter_api_key"]["secret"] is True
+    assert items["openrouter_api_key"]["value"] is None
     assert items["qdrant_url"]["editable"] is True
     assert items["qdrant_prefer_grpc"]["restart_required"] is True
 
@@ -206,3 +212,32 @@ async def test_load_overrides_survives_store_failure(make_settings):
     applied = await SettingsService(make_settings(), BrokenStore()).load_overrides()
 
     assert applied == []
+
+
+async def test_llm_provider_and_openrouter_settings_apply_without_restart(make_settings):
+    settings, store, service = _service(make_settings)
+
+    result = await service.update(
+        {
+            "llm_provider": "openrouter",
+            "openrouter_base_url": "https://openrouter.ai/api/v1",
+            "openrouter_api_key": "sk-or-test",
+            "openrouter_model": "openai/gpt-4o-mini",
+        }
+    )
+
+    assert result["requires_restart"] == []
+    assert result["applied"] == [
+        "llm_provider",
+        "openrouter_api_key",
+        "openrouter_base_url",
+        "openrouter_model",
+    ]
+    assert settings.llm_provider == "openrouter"
+    assert settings.llm_model == "openai/gpt-4o-mini"
+    assert settings.openrouter_api_key.get_secret_value() == "sk-or-test"
+    assert (await store.load())["openrouter_api_key"] == "sk-or-test"
+    item = _items(result["snapshot"])["openrouter_api_key"]
+    assert item["secret"] is True
+    assert item["value"] is None
+    assert item["configured"] is True

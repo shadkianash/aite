@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.core.clients.ollama import ChatMessage, OllamaClient, OllamaError
+from backend.core.clients.llm import ChatMessage, LLMClient, LLMError
 
 
 @dataclass(frozen=True)
@@ -176,7 +176,7 @@ _CLASSIFICATION_SYSTEM_PROMPT = (
 
 
 async def classify_technology_with_llm(
-    llm: OllamaClient,
+    llm: LLMClient,
     *,
     query: str,
     model: str,
@@ -201,7 +201,7 @@ async def classify_technology_with_llm(
             temperature=0.0,
             response_schema=_CLASSIFICATION_SCHEMA,
         )
-    except OllamaError:
+    except LLMError:
         return DetectionResult(technology=None)
 
     try:

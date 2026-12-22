@@ -8,42 +8,26 @@ and structured JSON output (``format`` with a JSON schema, Ollama >= 0.5).
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
+from backend.core.clients.llm import (
+    ChatMessage,
+    LLMError,
+    LLMModel,
+    LLMResponseError,
+    LLMUnavailableError,
+)
 from backend.core.diagnostics import build_transaction
 from backend.core.http_logging import build_http_event_hooks
 
-
-class OllamaError(RuntimeError):
-    """Base error for Ollama interactions."""
-
-    def __init__(self, message: str, *, transaction: dict[str, Any] | None = None) -> None:
-        super().__init__(message)
-        self.transaction = transaction
-
-
-class OllamaUnavailableError(OllamaError):
-    """Ollama could not be reached (connection, DNS or timeout)."""
-
-
-class OllamaResponseError(OllamaError):
-    """Ollama answered with an HTTP error or an unusable payload."""
-
-
-@dataclass(frozen=True)
-class OllamaModel:
-    name: str
-    size_bytes: int | None = None
-    modified_at: str | None = None
-
-
-@dataclass(frozen=True)
-class ChatMessage:
-    role: Literal["system", "user", "assistant"]
-    content: str
+# Backwards-compatible names: callers that only speak Ollama can keep their
+# imports, while new provider-neutral code uses the names from ``llm``.
+OllamaError = LLMError
+OllamaUnavailableError = LLMUnavailableError
+OllamaResponseError = LLMResponseError
+OllamaModel = LLMModel
 
 
 class OllamaClient:

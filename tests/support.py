@@ -120,7 +120,7 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
 class FakeOllamaServer:
     """Real local HTTP server that mimics Ollama's tags and chat endpoints."""
 
-    def __init__(self, models: Sequence[str] = ("llama3.1:8b", "nomic-embed-text")) -> None:
+    def __init__(self, models: Sequence[str] = ("gpt-oss:120b-cloud", "nomic-embed-text")) -> None:
         self._server = _FakeOllamaHTTPServer(("127.0.0.1", 0), models)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -133,6 +133,125 @@ class FakeOllamaServer:
     @property
     def chat_requests(self) -> list[dict[str, Any]]:
         return self._server.chat_requests
+
+    def queue_chat(self, content: str, *, status: int = 200) -> None:
+        self._server.chat_responses.append((status, content))
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+class _FakeOpenRouterHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        *,
+        api_key: str,
+        models: Sequence[str],
+    ) -> None:
+        super().__init__(address, _FakeOpenRouterHandler)
+        self.api_key = api_key
+        self.models = list(models)
+        self.chat_responses: list[tuple[int, str]] = []
+        self.chat_requests: list[dict[str, Any]] = []
+        self.authorization_headers: list[str | None] = []
+
+
+class _FakeOpenRouterHandler(BaseHTTPRequestHandler):
+    server: _FakeOpenRouterHTTPServer
+
+    def _authorized(self) -> bool:
+        header = self.headers.get("Authorization")
+        self.server.authorization_headers.append(header)
+        if header != f"Bearer {self.server.api_key}":
+            self._json(401, {"error": {"message": "invalid api key"}})
+            return False
+        return True
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path != "/api/v1/models":
+            self._json(404, {"error": {"message": "not found"}})
+            return
+        if not self._authorized():
+            return
+        self._json(
+            200,
+            {
+                "data": [
+                    {"id": name, "context_length": 128000, "created": 1700000000}
+                    for name in self.server.models
+                ]
+            },
+        )
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path != "/api/v1/chat/completions":
+            self._json(404, {"error": {"message": "not found"}})
+            return
+        if not self._authorized():
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            payload = {}
+        self.server.chat_requests.append(payload)
+        if not self.server.chat_responses:
+            self._json(500, {"error": {"message": "no scripted response"}})
+            return
+        status, content = self.server.chat_responses.pop(0)
+        if status >= 400:
+            self._json(status, {"error": {"message": "scripted error"}})
+            return
+        self._json(
+            200,
+            {
+                "id": "chatcmpl-test",
+                "choices": [{"message": {"role": "assistant", "content": content}}],
+            },
+        )
+
+    def _json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+class FakeOpenRouterServer:
+    """Real local HTTP server that mimics OpenRouter's models and chat endpoints."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str = "test-key",
+        models: Sequence[str] = ("openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet"),
+    ) -> None:
+        self._server = _FakeOpenRouterHTTPServer(("127.0.0.1", 0), api_key=api_key, models=models)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def base_url(self) -> str:
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}/api/v1"
+
+    @property
+    def chat_requests(self) -> list[dict[str, Any]]:
+        return self._server.chat_requests
+
+    @property
+    def authorization_headers(self) -> list[str | None]:
+        return self._server.authorization_headers
 
     def queue_chat(self, content: str, *, status: int = 200) -> None:
         self._server.chat_responses.append((status, content))

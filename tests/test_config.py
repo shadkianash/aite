@@ -17,6 +17,11 @@ def test_defaults(make_settings):
     assert settings.ollama_base_url == "http://10.106.4.200:11434"
     assert settings.ollama_chat_model == "gpt-oss:120b-cloud"
     assert settings.ollama_embedding_model == "nomic-embed-text"
+    assert settings.llm_provider == "ollama"
+    assert settings.llm_model == "gpt-oss:120b-cloud"
+    assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
+    assert settings.openrouter_api_key is None
+    assert settings.openrouter_model == ""
     assert settings.postgres_pool_size == 5
     assert settings.cors_origins == []
     assert settings.api_root_path == ""
@@ -70,10 +75,12 @@ def test_service_urls_lose_trailing_slashes(make_settings):
     settings = make_settings(
         qdrant_url="http://qdrant:6333/",
         ollama_base_url="http://10.106.4.200:11434/",
+        openrouter_base_url="https://openrouter.ai/api/v1/",
     )
 
     assert settings.qdrant_url == "http://qdrant:6333"
     assert settings.ollama_base_url == "http://10.106.4.200:11434"
+    assert settings.openrouter_base_url == "https://openrouter.ai/api/v1"
 
 
 def test_root_path_is_normalized(make_settings):
@@ -89,3 +96,19 @@ def test_invalid_log_level_is_rejected(make_settings):
 def test_empty_qdrant_api_key_is_treated_as_unset(make_settings):
     assert make_settings(qdrant_api_key="").qdrant_api_key is None
     assert make_settings(qdrant_api_key="  ").qdrant_api_key is None
+
+
+def test_empty_openrouter_api_key_is_treated_as_unset(make_settings):
+    assert make_settings(openrouter_api_key="").openrouter_api_key is None
+    assert make_settings(openrouter_api_key="  ").openrouter_api_key is None
+
+
+def test_effective_model_follows_provider(make_settings):
+    openrouter = make_settings(
+        llm_provider="openrouter",
+        openrouter_model="openai/gpt-4o-mini",
+    )
+    ollama = make_settings(llm_provider="ollama")
+
+    assert openrouter.llm_model == "openai/gpt-4o-mini"
+    assert ollama.llm_model == "gpt-oss:120b-cloud"

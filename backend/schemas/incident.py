@@ -66,7 +66,8 @@ class UploadResponse(BaseModel):
 
 class AnalyzeRequest(BaseModel):
     include_agent: bool = Field(
-        default=False, description="Ejecutar además el especialista Cortex XDR (requiere Ollama)"
+        default=False,
+        description="Ejecutar además el especialista Cortex XDR (requiere el proveedor LLM)",
     )
     version: str | None = Field(
         default=None, max_length=60, description="Versión del producto para filtrar documentación"

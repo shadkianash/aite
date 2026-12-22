@@ -21,7 +21,9 @@ La plataforma asiste a un equipo de soporte de ciberseguridad:
 - Expone un adaptador OpenAI-compatible para Open WebUI.
 
 Todo el procesamiento es local. Ollama, Qdrant, PostgreSQL y Open WebUI se
-ejecutan en infraestructura controlada por el equipo.
+ejecutan en infraestructura controlada por el equipo. El chat puede usar Ollama
+o OpenRouter; OpenRouter es un proveedor externo opcional y Ollama sigue siendo
+obligatorio para los embeddings del RAG.
 
 ---
 
@@ -36,6 +38,7 @@ flowchart LR
     API -->|SQL| PG[(PostgreSQL)]
     API -->|HTTP REST| QD[(Qdrant)]
     API -->|HTTP /api/chat, /api/embed| OL[Ollama]
+    API -->|HTTP /chat/completions opcional| OR[OpenRouter]
     API -->|HTTP admin| OWUI
     API -->|opcional| WEB[SearXNG]
     API --> FS[(storage/)]
@@ -48,7 +51,8 @@ flowchart LR
 | Backend FastAPI (`backend/`) | API REST, orquestación, parsing, RAG, informes | Incluido |
 | PostgreSQL | Incidentes, archivos, eventos, análisis, chat, overrides | Incluido |
 | Qdrant | Fragmentos documentales aprobados y búsqueda vectorial | Incluido |
-| Ollama | LLM de chat y modelo de embeddings | Externo |
+| Ollama | LLM de chat por defecto y modelo de embeddings | Externo |
+| OpenRouter | LLM de chat alternativo compatible con OpenAI | Externo opcional |
 | Open WebUI | Interfaz alternativa basada en el adaptador OpenAI | Incluido o externo |
 | SearXNG | Búsqueda web opcional y controlada | Opcional |
 | `storage/` | Archivos originales, procesados e informes | Volumen local |
@@ -101,7 +105,8 @@ En `backend/main.py`:
 2. Se configura logging estructurado (`LOG_LEVEL`, `LOG_FORMAT`).
 3. Se registran middlewares: request id, trazas HTTP DEBUG y cabeceras de
    seguridad.
-4. En el `lifespan` se conectan PostgreSQL, Qdrant y Ollama.
+4. En el `lifespan` se conectan PostgreSQL, Qdrant, Ollama y el router LLM
+   (`LLMRouter`), que resuelve Ollama u OpenRouter según `LLM_PROVIDER`.
 5. Se cargan overrides guardados en PostgreSQL si
    `SETTINGS_OVERRIDES_ENABLED=true`.
 6. Se crean `KnowledgeRetriever`, especialistas y `Supervisor`.
@@ -121,20 +126,20 @@ sequenceDiagram
     participant API as Backend
     participant P as PostgreSQL
     participant Q as Qdrant
-    participant O as Ollama
+    participant L as Proveedor LLM
 
     UI->>API: GET /health
     par En paralelo
         API->>P: ping()
         API->>Q: get_collections()
-        API->>O: GET /api/tags
+        API->>L: list_models()
     end
     API-->>UI: estado agregado + latencias
 ```
 
 - PostgreSQL y Qdrant son críticos.
-- Ollama es no crítico: si falla, el estado global queda `degraded`, no
-  `unavailable`.
+- El proveedor LLM activo (Ollama u OpenRouter) es no crítico: si falla, el
+  estado global queda `degraded`, no `unavailable`.
 - Los probes tienen timeout configurable (`HEALTH_CHECK_TIMEOUT_SECONDS`).
 
 ### 4.2 Crear un incidente
@@ -354,6 +359,7 @@ La lógica del agente permanece en el backend.
 - `PATCH /api/v1/settings`
 - `DELETE /api/v1/settings/{key}`
 - `POST /api/v1/settings/ollama/test`
+- `POST /api/v1/settings/openrouter/test`
 - `POST /api/v1/integrations/openwebui/apply`
 
 ```mermaid
@@ -435,6 +441,7 @@ Cuando `LOG_LEVEL=DEBUG`, el backend registra:
 Clientes instrumentados:
 
 - Ollama (`/api/tags`, `/api/chat`, `/api/embed`, `/api/embeddings`).
+- OpenRouter (`/models`, `/chat/completions`).
 - Qdrant por REST.
 - Open WebUI (`/api/v1/configs/import`).
 - SearXNG (`/search`).
@@ -696,7 +703,12 @@ trazas internas ni secretos al cliente.
 | `LOG_LEVEL` | `DEBUG` habilita trazas completas |
 | `LOG_FORMAT` | `json` o `console` |
 | `DEBUG_LOG_PAYLOAD_MAX_CHARS` | Límite de payload en trazas; `0` sin truncado |
-| `OLLAMA_BASE_URL` | Destino del LLM y embeddings |
+| `LLM_PROVIDER` | `ollama` u `openrouter` |
+| `OLLAMA_BASE_URL` | Destino de Ollama (chat y embeddings) |
+| `OPENROUTER_BASE_URL` | Endpoint compatible con OpenAI |
+| `OPENROUTER_API_KEY` | API key write-only de OpenRouter |
+| `OPENROUTER_MODEL` | Modelo de OpenRouter |
+| `OPENROUTER_TIMEOUT_SECONDS` | Timeout de OpenRouter |
 | `QDRANT_URL` | Destino de la base vectorial |
 | `OPENWEBUI_BASE_URL` | Destino interno de Open WebUI |
 | `OPENWEBUI_OPENAI_BASE_URL` | Endpoint que consume Open WebUI |
@@ -771,7 +783,10 @@ Cobertura relevante:
 | `backend/core/http_logging.py` | Hooks httpx, redacción y formato de payloads |
 | `backend/core/diagnostics.py` | Transacciones de salida para errores 502/503 |
 | `backend/core/middleware.py` | Request ID, trazas DEBUG y cabeceras |
-| `backend/core/clients/ollama.py` | Cliente LLM/embeddings |
+| `backend/core/clients/llm.py` | Contrato común de chat y modelos |
+| `backend/core/clients/ollama.py` | Cliente Ollama/embeddings |
+| `backend/core/clients/openrouter.py` | Cliente OpenRouter |
+| `backend/core/clients/provider.py` | Router Ollama/OpenRouter en caliente |
 | `backend/core/clients/qdrant.py` | Cliente Qdrant |
 | `backend/core/openwebui.py` | Sincronización con Open WebUI |
 | `backend/agents/supervisor.py` | Grafo LangGraph y ruteo |

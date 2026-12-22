@@ -24,7 +24,7 @@ from backend.agents.specialists.cortex_xdr.agent import CortexXDRSpecialist
 from backend.agents.specialists.cortex_xdr.prompts import SYSTEM_PROMPT as CORTEX_SYSTEM_PROMPT
 from backend.agents.specialists.profiles import BUILTIN_PROFILES, CORTEX_TOOLS
 from backend.config import Settings
-from backend.core.clients.ollama import OllamaClient
+from backend.core.clients.llm import LLMClient
 from backend.core.db import Database
 from backend.knowledge.retrieval import KnowledgeRetriever
 from backend.models.agent import CustomAgent
@@ -112,7 +112,7 @@ def _cortex_profile(override: CustomAgentProfile | None) -> CustomAgentProfile:
 async def build_specialists(
     *,
     settings: Settings,
-    llm: OllamaClient,
+    llm: LLMClient,
     database: Database,
     retriever: KnowledgeRetriever | None = None,
 ) -> dict[str, BaseSpecialist]:

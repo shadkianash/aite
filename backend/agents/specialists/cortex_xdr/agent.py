@@ -12,7 +12,7 @@ from backend.agents.specialists.cortex_xdr.tools import IncidentContextTool
 from backend.agents.tooling import ToolRegistry
 from backend.agents.validation import sanitize_report
 from backend.config import Settings
-from backend.core.clients.ollama import ChatMessage, OllamaClient
+from backend.core.clients.llm import ChatMessage, LLMClient
 from backend.core.db import Database
 from backend.schemas.diagnostic import DiagnosticReport
 
@@ -24,7 +24,7 @@ class CortexXDRSpecialist(BaseSpecialist):
     def __init__(
         self,
         *,
-        llm: OllamaClient,
+        llm: LLMClient,
         settings: Settings,
         database: Database,
         tools: ToolRegistry | None = None,

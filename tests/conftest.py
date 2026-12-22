@@ -11,7 +11,7 @@ os.environ.setdefault("ENVIRONMENT", "development")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
 from backend.config import Settings  # noqa: E402
-from tests.support import FakeOllamaServer  # noqa: E402
+from tests.support import FakeOllamaServer, FakeOpenRouterServer  # noqa: E402
 
 ENV_KEYS = (
     "APP_NAME",
@@ -98,6 +98,16 @@ def make_settings(monkeypatch: pytest.MonkeyPatch):
 def fake_ollama() -> FakeOllamaServer:
     """A real local HTTP server that mimics Ollama's /api/tags and /api/chat."""
     server = FakeOllamaServer()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+@pytest.fixture
+def fake_openrouter() -> FakeOpenRouterServer:
+    """A real local HTTP server that mimics OpenRouter's models and chat endpoints."""
+    server = FakeOpenRouterServer()
     try:
         yield server
     finally:

@@ -22,7 +22,7 @@ def test_get_settings_returns_groups_without_secrets(make_settings):
 
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload["groups"]) == 11
+    assert len(payload["groups"]) == 13
     assert payload["overrides"] == []
     items = {item["key"]: item for group in payload["groups"] for item in group["items"]}
     assert items["postgres_password"]["secret"] is True
@@ -105,7 +105,7 @@ def test_ollama_connection_returns_available_models(make_settings, fake_ollama):
     assert payload["ok"] is True
     assert payload["base_url"] == fake_ollama.base_url
     assert [model["name"] for model in payload["models"]] == [
-        "llama3.1:8b",
+        "gpt-oss:120b-cloud",
         "nomic-embed-text",
     ]
     assert payload["models"][0]["size_bytes"] == 42
@@ -160,3 +160,72 @@ def test_ollama_connection_rejects_invalid_urls(make_settings):
     assert empty.status_code == 422
     assert malformed.status_code == 422
     assert "credenciales" in credentials.json()["detail"]
+
+
+def test_openrouter_connection_lists_models_and_checks_selected_model(
+    make_settings, fake_openrouter
+):
+    app, _ = _app_with_store(
+        lambda: make_settings(
+            openrouter_base_url=fake_openrouter.base_url,
+            openrouter_api_key="test-key",
+            openrouter_model="openai/gpt-4o-mini",
+        )
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/settings/openrouter/test",
+            json={"model": "openai/gpt-4o-mini"},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert payload["model_available"] is True
+    assert [model["name"] for model in payload["models"]] == [
+        "anthropic/claude-3.5-sonnet",
+        "openai/gpt-4o-mini",
+    ]
+    assert fake_openrouter.authorization_headers == ["Bearer test-key"]
+
+
+def test_openrouter_connection_accepts_typed_key_without_persisting_it(
+    make_settings, fake_openrouter
+):
+    app, _ = _app_with_store(lambda: make_settings())
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/settings/openrouter/test",
+            json={
+                "base_url": fake_openrouter.base_url,
+                "api_key": "test-key",
+                "model": "openai/gpt-4o-mini",
+            },
+        )
+        settings = client.get("/api/v1/settings").json()
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert settings["overrides"] == []
+
+
+def test_openrouter_connection_requires_key(make_settings):
+    app, _ = _app_with_store(make_settings)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/settings/openrouter/test")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is False
+    assert "API key" in payload["detail"]
+
+
+def test_openrouter_connection_rejects_invalid_url(make_settings):
+    app, _ = _app_with_store(make_settings)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/settings/openrouter/test",
+            json={"base_url": "ftp://example.com"},
+        )
+
+    assert response.status_code == 422

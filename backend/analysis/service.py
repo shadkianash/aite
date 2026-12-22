@@ -19,7 +19,7 @@ from backend.agents.supervisor import Supervisor, SupervisorRequest
 from backend.analysis.correlation import correlate, shared_identifiers, time_range
 from backend.analysis.event_extractor import EventView, load_events, select_errors
 from backend.analysis.timeline import build_timeline, timestamp_inconsistencies
-from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.clients.llm import LLMConfigurationError, LLMResponseError, LLMUnavailableError
 from backend.knowledge.retrieval import KnowledgeRetriever
 from backend.models.event import IncidentAnalysis
 from backend.models.incident import Incident, IncidentFile
@@ -262,7 +262,7 @@ async def build_analysis(
                 }
                 for chunk in chunks
             ]
-        except (OllamaUnavailableError, OllamaResponseError) as exc:
+        except (LLMConfigurationError, LLMUnavailableError, LLMResponseError) as exc:
             warnings.append(f"Búsqueda documental no disponible: {type(exc).__name__}.")
         except Exception as exc:  # noqa: BLE001 - analysis must not fail on retrieval
             logger.warning("Retrieval failed", extra={"error": str(exc)})
@@ -287,7 +287,7 @@ async def build_analysis(
             agent_specialist = outcome.specialist
             agent_specialists = outcome.specialists
             warnings.extend(outcome.warnings)
-        except (OllamaUnavailableError, OllamaResponseError) as exc:
+        except (LLMConfigurationError, LLMUnavailableError, LLMResponseError) as exc:
             warnings.append(f"El especialista no pudo ejecutarse: {type(exc).__name__}.")
 
     payload = assemble_payload(
