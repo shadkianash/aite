@@ -44,8 +44,9 @@ async def liveness(request: Request) -> LivenessResponse:
     },
     summary="Readiness probe",
     description=(
-        "Checks PostgreSQL, Qdrant and Ollama concurrently. Returns 200 when every "
-        "critical dependency is available (Ollama may report 'degraded') and 503 "
+        "Checks PostgreSQL, Qdrant and the selected LLM provider concurrently. "
+        "Returns 200 when every critical dependency is available (the LLM may "
+        "report 'degraded') and 503 "
         "when a critical dependency is down."
     ),
 )

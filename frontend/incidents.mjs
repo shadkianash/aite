@@ -593,10 +593,10 @@ export function createIncidentsController({
       el("h2", { text: "Análisis" }),
       el("p", {
         class: "setting-desc",
-        text: "El análisis determinista siempre corre. El especialista es opcional y requiere Ollama con el modelo configurado. Después podés seguir el caso en el chat.",
+        text: "El análisis determinista siempre corre. El especialista es opcional y requiere el proveedor LLM configurado. Después podés seguir el caso en el chat.",
       }),
       el("div", { class: "analysis-controls" }, [
-        el("label", { class: "check-label" }, [includeAgent, "Ejecutar especialista (Ollama)"]),
+        el("label", { class: "check-label" }, [includeAgent, "Ejecutar especialista (LLM)"]),
         el("label", { class: "version-label" }, ["Versión", version]),
         button,
         chatButton,

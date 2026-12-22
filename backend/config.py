@@ -68,12 +68,17 @@ class Settings(BaseSettings):
     qdrant_timeout_seconds: float = Field(default=10.0, gt=0)
     qdrant_prefer_grpc: bool = False
 
+    llm_provider: Literal["ollama", "openrouter"] = "ollama"
     ollama_base_url: str = "http://10.106.4.200:11434"
     ollama_chat_model: str = "gpt-oss:120b-cloud"
     ollama_embedding_model: str = "nomic-embed-text"
     ollama_timeout_seconds: float = Field(default=60.0, gt=0)
     ollama_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
     ollama_num_ctx: int = Field(default=8192, ge=512)
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_api_key: SecretStr | None = None
+    openrouter_model: str = ""
+    openrouter_timeout_seconds: float = Field(default=120.0, gt=0, le=900)
 
     # --- Agent layer ---
     agent_llm_classification_fallback: bool = True
@@ -122,6 +127,7 @@ class Settings(BaseSettings):
     @field_validator(
         "qdrant_url",
         "ollama_base_url",
+        "openrouter_base_url",
         "web_search_url",
         "openwebui_base_url",
         "openwebui_public_url",
@@ -132,6 +138,7 @@ class Settings(BaseSettings):
         return value.rstrip("/")
 
     @field_validator(
+        "openrouter_base_url",
         "web_search_url",
         "openwebui_base_url",
         "openwebui_public_url",
@@ -152,6 +159,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "qdrant_api_key",
+        "openrouter_api_key",
         "openai_compat_api_key",
         "web_search_api_key",
         "openwebui_admin_api_key",
@@ -209,9 +217,23 @@ class Settings(BaseSettings):
         ).render_as_string(hide_password=False)
 
     @property
+    def llm_model(self) -> str:
+        if self.llm_provider == "openrouter":
+            return self.openrouter_model.strip()
+        return self.ollama_chat_model
+
+    @property
+    def llm_temperature(self) -> float:
+        return self.ollama_temperature
+
+    @property
+    def llm_num_ctx(self) -> int:
+        return self.ollama_num_ctx
+
+    @property
     def openwebui_effective_model(self) -> str:
         if self.openwebui_model.strip().lower() in {"", "auto"}:
-            return self.ollama_chat_model
+            return self.llm_model
         return self.openwebui_model.strip()
 
     @property

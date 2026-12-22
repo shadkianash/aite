@@ -143,14 +143,14 @@ def _custom_read(row: CustomAgent) -> AgentProfileRead:
 async def _rebuild_runtime(request: Request) -> None:
     specialists = await build_specialists(
         settings=request.app.state.settings,
-        llm=request.app.state.ollama,
+        llm=request.app.state.llm,
         database=request.app.state.database,
         retriever=request.app.state.retriever,
     )
     request.app.state.specialists = specialists
     request.app.state.supervisor = Supervisor(
         settings=request.app.state.settings,
-        llm=request.app.state.ollama,
+        llm=request.app.state.llm,
         specialists=specialists,
     )
 

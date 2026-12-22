@@ -159,3 +159,45 @@ def test_openapi_documents_agent_endpoint(make_settings, fake_ollama):
 
     assert "/api/v1/agent/query" in schema["paths"]
     assert "503" in schema["paths"]["/api/v1/agent/query"]["post"]["responses"]
+
+
+def test_query_uses_openrouter_provider(make_settings, fake_openrouter):
+    fake_openrouter.queue_chat(_completed_report())
+    settings = make_settings(
+        llm_provider="openrouter",
+        openrouter_base_url=fake_openrouter.base_url,
+        openrouter_api_key="test-key",
+        openrouter_model="openai/gpt-4o-mini",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.post(
+            "/api/v1/agent/query",
+            json={"query": "Cortex XDR: Agent disconnected desde las 10:00"},
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "completed"
+    assert payload["meta"]["model"] == "openai/gpt-4o-mini"
+    assert fake_openrouter.chat_requests[0]["model"] == "openai/gpt-4o-mini"
+    assert fake_openrouter.authorization_headers[0] == "Bearer test-key"
+
+
+def test_missing_openrouter_configuration_returns_503(make_settings):
+    settings = make_settings(
+        llm_provider="openrouter",
+        openrouter_base_url="https://openrouter.ai/api/v1",
+        openrouter_model="openai/gpt-4o-mini",
+    )
+
+    with TestClient(create_app(settings)) as client:
+        response = client.post(
+            "/api/v1/agent/query",
+            json={"query": "Cortex XDR no reporta"},
+        )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["error_type"] == "llm_configuration"
+    assert "API key" in detail["message"]

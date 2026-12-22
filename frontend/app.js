@@ -643,7 +643,7 @@ function renderReport(entry) {
           text:
             response.status === "unsupported"
               ? "Cuando exista un especialista para este producto, la consulta se derivará automáticamente."
-              : "Revisá el estado de Ollama en la vista Sistema y reintentá la consulta.",
+              : "Revisá el estado del proveedor LLM en la vista Sistema y reintentá la consulta.",
         }),
       ])
     );
@@ -985,13 +985,22 @@ const DEPENDENCIES = [
     service: "qdrant",
     endpoint: (items) => items.get("qdrant_url")?.value ?? "—",
   },
-  {
+];
+
+const LLM_DEPENDENCIES = {
+  ollama: {
     name: "ollama",
     label: "Ollama",
     service: "ollama (externo)",
     endpoint: (items) => items.get("ollama_base_url")?.value ?? "—",
   },
-];
+  openrouter: {
+    name: "openrouter",
+    label: "OpenRouter",
+    service: "openrouter (externo)",
+    endpoint: (items) => items.get("openrouter_base_url")?.value ?? "—",
+  },
+};
 
 function settingsStatus(message, tone = "") {
   els.settingsStatus.textContent = message;
@@ -1172,9 +1181,127 @@ function ollamaConnectionControls(input) {
   return { button, panel };
 }
 
+function renderOpenRouterModels(models, status, container) {
+  const current = els.settingsGroups.querySelector('[data-key="openrouter_model"]')?.value ?? "";
+  const names = models.map((model) => model.name);
+  const select = el("select", {
+    class: "setting-input ollama-model-select",
+    "aria-label": "Modelo disponible en OpenRouter",
+  });
+  select.append(el("option", { value: "", text: "Elegir modelo…" }));
+  for (const name of names) {
+    select.append(el("option", { value: name, text: name, selected: name === current }));
+  }
+  select.value = names.includes(current) ? current : "";
+  select.addEventListener("change", () => {
+    if (!select.value) return;
+    const model = els.settingsGroups.querySelector('[data-key="openrouter_model"]');
+    if (!model) return;
+    model.value = select.value;
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    model.dispatchEvent(new Event("change", { bubbles: true }));
+    status.textContent = `Modelo ${select.value} seleccionado. Guardá los cambios para persistirlo.`;
+    status.dataset.tone = "warn";
+  });
+  container.replaceChildren(
+    el("div", { class: "ollama-models" }, [
+      el("span", { class: "ollama-model-label", text: "Modelo de OpenRouter" }),
+      select,
+    ]),
+    el("p", {
+      class: "ollama-model-hint",
+      text: "La selección actualiza OPENROUTER_MODEL; usá Guardar para persistirla.",
+    })
+  );
+}
+
+async function testOpenRouterConnection(input, button, status, container, panel) {
+  const url = input.value.trim();
+  panel.hidden = false;
+  container.replaceChildren();
+  delete status.dataset.tone;
+  if (!url) {
+    status.textContent = "Ingresá una URL antes de probar.";
+    status.dataset.tone = "bad";
+    return;
+  }
+  const apiKey = els.settingsGroups.querySelector('[data-key="openrouter_api_key"]')?.value ?? "";
+  const model = els.settingsGroups.querySelector('[data-key="openrouter_model"]')?.value ?? "";
+  button.disabled = true;
+  status.textContent = "Probando conexión…";
+  try {
+    const response = await fetch("/api/v1/settings/openrouter/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        base_url: url,
+        api_key: apiKey || null,
+        model: model || null,
+      }),
+    });
+    const payload = await response.json().catch(() => null);
+    if (input.value.trim() !== url) return;
+    if (!response.ok) {
+      status.textContent = parseApiError(payload, response.status);
+      status.dataset.tone = "bad";
+      return;
+    }
+    if (!payload?.ok) {
+      status.textContent = payload?.detail || "No se pudo conectar con OpenRouter.";
+      status.dataset.tone = "bad";
+      return;
+    }
+    status.textContent = `${payload.detail} (${payload.latency_ms} ms)`;
+    status.dataset.tone = payload.model_available === false ? "warn" : "ok";
+    const models = Array.isArray(payload.models) ? payload.models : [];
+    if (models.length) {
+      renderOpenRouterModels(models, status, container);
+    } else {
+      container.replaceChildren(
+        el("p", {
+          class: "ollama-model-hint",
+          text: "OpenRouter no devolvió modelos para esta conexión.",
+        })
+      );
+    }
+  } catch {
+    if (input.value.trim() !== url) return;
+    status.textContent = "No se pudo contactar al backend.";
+    status.dataset.tone = "bad";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openrouterConnectionControls(input) {
+  const status = el("p", { class: "ollama-status", role: "status", "aria-live": "polite" });
+  const container = el("div", { class: "ollama-models-wrap" });
+  const panel = el("div", { class: "ollama-connection", hidden: true }, [status, container]);
+  const button = el(
+    "button",
+    { class: "btn btn-ghost btn-small", type: "button" },
+    "Probar conexión"
+  );
+  button.addEventListener("click", () =>
+    testOpenRouterConnection(input, button, status, container, panel)
+  );
+  input.addEventListener("input", () => {
+    panel.hidden = true;
+    status.textContent = "";
+    delete status.dataset.tone;
+    container.replaceChildren();
+  });
+  return { button, panel };
+}
+
 function settingRow(item) {
   const control = controlFor(item);
-  const ollama = item.key === "ollama_base_url" && control ? ollamaConnectionControls(control) : null;
+  const connection =
+    item.key === "ollama_base_url" && control
+      ? ollamaConnectionControls(control)
+      : item.key === "openrouter_base_url" && control
+        ? openrouterConnectionControls(control)
+        : null;
   const readonlyValue = item.secret
     ? item.configured
       ? "definida"
@@ -1192,7 +1319,7 @@ function settingRow(item) {
     ]),
     el("div", { class: "setting-control" }, [
       control || el("code", { class: "setting-value", text: readonlyValue }),
-      ollama?.button,
+      connection?.button,
       item.secret
         ? el("span", { class: "tag tag-default", text: item.configured ? "definida" : "no definida" })
         : null,
@@ -1209,13 +1336,14 @@ function settingRow(item) {
             "Restablecer"
           )
         : null,
-      ollama?.panel,
+      connection?.panel,
     ]),
   ]);
 
   if (control) {
     const onChange = () => {
       row.dataset.dirty = isDirty(item, control) ? "true" : "false";
+      if (item.key === "llm_provider") renderDependencies();
       updateSaveState();
     };
     control.addEventListener("input", onChange);
@@ -1244,8 +1372,10 @@ function updateSaveState() {
 function renderDependencies() {
   const items = settingsItemMap();
   const components = new Map((state.health?.components || []).map((item) => [item.name, item]));
+  const provider = items.get("llm_provider")?.value || "ollama";
+  const dependencies = [...DEPENDENCIES, LLM_DEPENDENCIES[provider]].filter(Boolean);
   els.settingsDeps.replaceChildren(
-    ...DEPENDENCIES.map((dependency) => {
+    ...dependencies.map((dependency) => {
       const component = components.get(dependency.name);
       const status = component?.status || "unavailable";
       return el("div", { class: "dep-row" }, [

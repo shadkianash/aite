@@ -26,7 +26,7 @@ from backend.agents.skills import (
 )
 from backend.agents.tooling import ToolExecutionError, ToolRegistry
 from backend.config import Settings
-from backend.core.clients.ollama import ChatMessage, OllamaClient
+from backend.core.clients.llm import ChatMessage, LLMClient
 from backend.schemas.diagnostic import DiagnosticReport
 
 logger = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ class BaseSpecialist(ABC):
     def __init__(
         self,
         *,
-        llm: OllamaClient,
+        llm: LLMClient,
         settings: Settings,
         tools: ToolRegistry | None = None,
     ) -> None:
@@ -150,9 +150,9 @@ class BaseSpecialist(ABC):
         messages = self.build_chat_messages(request, context)
         response = await self._llm.chat(
             messages,
-            model=self._settings.ollama_chat_model,
-            temperature=self._settings.ollama_temperature,
-            num_ctx=self._settings.ollama_num_ctx,
+            model=self._settings.llm_model,
+            temperature=self._settings.llm_temperature,
+            num_ctx=self._settings.llm_num_ctx,
         )
         logger.debug(
             "Specialist chat response",
@@ -266,7 +266,7 @@ class BaseSpecialist(ABC):
             result = SpecialistResult(
                 status="completed",
                 report=self.report_model.model_validate(final["report"]),
-                model=self._settings.ollama_chat_model,
+                model=self._settings.llm_model,
                 latency_ms=elapsed_ms,
                 warnings=warnings,
             )
@@ -274,7 +274,7 @@ class BaseSpecialist(ABC):
             result = SpecialistResult(
                 status="failed",
                 report=None,
-                model=self._settings.ollama_chat_model,
+                model=self._settings.llm_model,
                 latency_ms=elapsed_ms,
                 warnings=warnings,
                 error=final.get("error") or "unknown_error",
@@ -370,8 +370,8 @@ class BaseSpecialist(ABC):
     async def _call_model(self, messages: list[ChatMessage]) -> str:
         return await self._llm.chat(
             messages,
-            model=self._settings.ollama_chat_model,
-            temperature=self._settings.ollama_temperature,
-            num_ctx=self._settings.ollama_num_ctx,
+            model=self._settings.llm_model,
+            temperature=self._settings.llm_temperature,
+            num_ctx=self._settings.llm_num_ctx,
             response_schema=self.report_model.model_json_schema(),
         )

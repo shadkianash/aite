@@ -19,7 +19,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.agents.supervisor import SupervisorRequest
-from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.clients.llm import LLMConfigurationError, LLMResponseError, LLMUnavailableError
 from backend.core.diagnostics import current_transactions, error_detail, transaction_scope
 
 logger = logging.getLogger(__name__)
@@ -138,7 +138,7 @@ async def _stream(
 @router.get("/models", summary="Modelos disponibles para Open WebUI")
 async def list_models(request: Request) -> dict[str, Any]:
     _authorize(request)
-    model = request.app.state.settings.ollama_chat_model
+    model = request.app.state.settings.llm_model
     return {
         "object": "list",
         "data": [{"id": model, "object": "model", "created": 0, "owned_by": "local"}],
@@ -185,7 +185,7 @@ async def chat_completions(request: Request, payload: ChatCompletionRequest):
             outcome = await request.app.state.supervisor.handle(
                 SupervisorRequest(query=query, history=history)
             )
-        except OllamaUnavailableError as exc:
+        except (LLMConfigurationError, LLMUnavailableError) as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "OpenAI-compatible request failed: LLM unavailable",
@@ -194,12 +194,20 @@ async def chat_completions(request: Request, payload: ChatCompletionRequest):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=error_detail(
-                    "El servicio de LLM no está disponible.",
-                    error_type="llm_unavailable",
+                    (
+                        str(exc)
+                        if isinstance(exc, LLMConfigurationError)
+                        else "El servicio de LLM no está disponible."
+                    ),
+                    error_type=(
+                        "llm_configuration"
+                        if isinstance(exc, LLMConfigurationError)
+                        else "llm_unavailable"
+                    ),
                     transactions=transactions,
                 ),
             ) from None
-        except OllamaResponseError as exc:
+        except LLMResponseError as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "OpenAI-compatible request failed: invalid LLM response",

@@ -24,10 +24,11 @@ Cortex XDR**; la arquitectura queda preparada para incorporar otros productos.
         |                            | REST
         | chat / embeddings          v
         v                  +---------------------------+
-   +----------+            |  Backend FastAPI (REST)   |
-   |  Ollama  | <--------- |  /health, /api/v1/...     |
-   | (stack)  |  LLM + RAG +------------+--------------+
-   +----------+                         |
+   +------------------+    |  Backend FastAPI (REST)   |
+   | Ollama/OpenRouter| <- |  /health, /api/v1/...     |
+   | (externos)       |    +------------+--------------+
+   | chat + embeddings|                 |
+   +------------------+                 |
               +-------------------------+-------------------------+
               |                         |                         |
         +-----v------+          +-------v-------+         +-------v------+
@@ -110,11 +111,15 @@ Decisiones relevantes:
 - **Qdrant** almacena únicamente fragmentos documentales aprobados, con
   metadatos y colecciones separadas por tipo de conocimiento.
 - **Ollama** es un servicio externo al stack; **Open WebUI** sí se incluye.
-  El backend y Open WebUI apuntan a `OLLAMA_BASE_URL`
-  (`http://10.106.4.200:11434` por defecto).
+  El backend usa Ollama por defecto para chat y embeddings, y apunta a
+  `OLLAMA_BASE_URL` (`http://10.106.4.200:11434` por defecto).
+- **OpenRouter** es un proveedor de chat opcional, configurable en caliente desde
+  **Configuración**. Se activa con `LLM_PROVIDER=openrouter`; la API key, la URL
+  y el modelo se configuran desde la consola o por variables de entorno.
+  Ollama sigue siendo necesario para los embeddings del RAG.
 - Open WebUI puede conectarse al backend por el adaptador
-  `/v1/chat/completions` (API compatible con OpenAI) y usar el Ollama externo
-  para embeddings. La lógica del agente vive solo en el backend.
+  `/v1/chat/completions` (API compatible con OpenAI). La lógica del agente vive
+  solo en el backend y el proveedor LLM se resuelve allí.
 - El backend es independiente de Open WebUI; la consola propia y Open WebUI
   consumen la misma API REST.
 
@@ -160,7 +165,10 @@ Decisiones relevantes:
 │   │   ├── restart.py          # reinicio del backend y de servicios Docker
 │   │   └── clients/
 │   │       ├── qdrant.py       # wrapper async de Qdrant
-│   │       └── ollama.py       # cliente async de Ollama
+│   │       ├── llm.py          # contrato común de chat y modelos
+│   │       ├── ollama.py       # cliente async de Ollama
+│   │       ├── openrouter.py   # cliente async de OpenRouter
+│   │       └── provider.py     # router Ollama/OpenRouter en caliente
 │   ├── models/                 # SQLAlchemy: clientes, incidentes, archivos, eventos, chat, agentes
 │   ├── schemas/                # modelos Pydantic (API, ingesta, informe)
 │   ├── migrations/             # Alembic (revisiones 0001-0008)
@@ -209,8 +217,10 @@ muestras reales; no se asume ningún formato propietario.
 
 - Docker Engine 24+ y Docker Compose v2.20+.
 - Un servidor Ollama accesible en `OLLAMA_BASE_URL`
-  (`http://10.106.4.200:11434` por defecto) con los modelos
-  `gpt-oss:120b-cloud` y `nomic-embed-text`.
+  (`http://10.106.4.200:11434` por defecto) con el modelo de embeddings
+  `nomic-embed-text` y, si se usa Ollama para chat, `gpt-oss:120b-cloud`.
+- Para chat con OpenRouter, una API key válida y un modelo disponible. Ollama
+  sigue siendo necesario para embeddings.
 - ~8 GB de disco para imágenes y volúmenes. El consumo de RAM/GPU de los modelos
   depende del servidor Ollama, no de este compose.
 - Salida a Internet en el primer arranque para descargar las imágenes Docker.
@@ -290,7 +300,7 @@ La consola propia (`/ui`) es independiente de Open WebUI y cubre el flujo comple
 2. Seleccionar el incidente y **subir uno o varios archivos** (LOG, TXT, CSV,
    JSON, JSONL, XML o **ZIP**) con el selector “Elegir archivos”.
 3. **Analizar incidente**. El análisis determinista corre siempre; la casilla
-   “Ejecutar especialista (Ollama)” agrega el diagnóstico del LLM.
+   “Ejecutar especialista (LLM)” agrega el diagnóstico del proveedor configurado.
 4. Revisar resumen, hechos, evidencias, cronología, correlaciones, documentación
    e hipótesis; descargar el informe Markdown con **Descargar informe**.
 5. Hacer clic en cualquier evidencia, evento de la cronología o correlación para
@@ -310,12 +320,14 @@ La consola propia (`/ui`) es independiente de Open WebUI y cubre el flujo comple
    correspondiente con filtro `agent_key`; los borradores quedan pendientes de
    aprobación humana.
 
-**Configuración** permite editar en caliente modelos, temperatura, contexto,
-límites del agente y de carga. URL de Ollama, URL/timeout de Qdrant y preferencia
-gRPC también son editables, pero indican “requiere reinicio”. Al guardar, la
-consola abre un modal para reiniciar el backend desde la plataforma. El backend
-se reinicia solo; para reiniciar PostgreSQL, Qdrant, Ollama u Open WebUI hace
-falta el override opcional con socket Docker:
+**Configuración** permite editar en caliente el proveedor LLM (`ollama` u
+`openrouter`), los modelos, la temperatura, el contexto, los límites del agente
+y de carga. La URL, la API key y el modelo de OpenRouter se aplican en la
+próxima consulta sin reiniciar. URL de Ollama, URL/timeout de Qdrant y
+preferencia gRPC también son editables, pero indican “requiere reinicio”. Al
+guardar, la consola abre un modal para reiniciar el backend desde la plataforma.
+El backend se reinicia solo; para reiniciar PostgreSQL, Qdrant, Ollama u Open
+WebUI hace falta el override opcional con socket Docker:
 
 ```bash
 # DOCKER_GID debe coincidir con el grupo dueño del socket:
@@ -382,11 +394,16 @@ las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 | `POSTGRES_PASSWORD` | `tsa_local_dev_password` | default local; cambiar en `.env` |
 | `QDRANT_URL` | `http://qdrant:6333` | endpoint de Qdrant dentro del stack |
 | `QDRANT_API_KEY` | vacío | opcional |
+| `LLM_PROVIDER` | `ollama` | proveedor de chat: `ollama` u `openrouter` |
 | `OLLAMA_BASE_URL` | `http://10.106.4.200:11434` | Ollama externo; editable en la consola (requiere reinicio) |
-| `OLLAMA_CHAT_MODEL` | `gpt-oss:120b-cloud` | modelo de chat |
-| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings |
-| `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación |
-| `OLLAMA_NUM_CTX` | `8192` | ventana de contexto enviada a Ollama |
+| `OLLAMA_CHAT_MODEL` | `gpt-oss:120b-cloud` | modelo de chat cuando `LLM_PROVIDER=ollama` |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings del RAG (siempre Ollama) |
+| `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación (Ollama y OpenRouter) |
+| `OLLAMA_NUM_CTX` | `8192` | ventana de contexto enviada a Ollama; OpenRouter la ignora |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | endpoint compatible con OpenAI |
+| `OPENROUTER_API_KEY` | vacío | API key de OpenRouter; nunca se serializa |
+| `OPENROUTER_MODEL` | vacío | modelo de OpenRouter, por ejemplo `openai/gpt-4o-mini` |
+| `OPENROUTER_TIMEOUT_SECONDS` | `120` | timeout de las llamadas a OpenRouter |
 | `AGENT_LLM_CLASSIFICATION_FALLBACK` | `true` | usar el LLM si las reglas no identifican la tecnología |
 | `AGENT_MAX_QUERY_CHARS` | `8000` | longitud máxima de consulta |
 | `AGENT_MAX_CONTEXT_CHARS` | `12000` | recorte del contexto enviado al modelo |
@@ -407,7 +424,7 @@ las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 | `OPENWEBUI_BASE_URL` | `http://open-webui:8080` | URL interna para sincronizar la conexión |
 | `OPENWEBUI_PUBLIC_URL` | `http://localhost:3000` | URL que abre el analista |
 | `OPENWEBUI_OPENAI_BASE_URL` | `http://backend:8000/v1` | endpoint que consume Open WebUI |
-| `OPENWEBUI_MODEL` | `auto` | modelo visible; `auto` usa `OLLAMA_CHAT_MODEL` |
+| `OPENWEBUI_MODEL` | `auto` | modelo visible; `auto` usa el modelo del proveedor activo |
 | `OPENWEBUI_ADMIN_API_KEY` | vacío | API key de administrador para aplicar la conexión |
 | `OPENWEBUI_TIMEOUT_SECONDS` | `10` | timeout de sincronización |
 | `STORAGE_ROOT` | `/app/storage` en Docker | raíz de archivos |
@@ -436,21 +453,27 @@ parámetros agrupados por componente, con su origen (`env`, `default` u
 `override`), si admiten cambio en caliente y si requieren reinicio. Los valores
 editables se guardan en la tabla `app_settings` (PostgreSQL) y se aplican:
 
-- **En caliente**: modelos de Ollama, temperatura, ventana de contexto, límites
-  del agente, límites de carga.
+- **En caliente**: proveedor LLM, modelos, temperatura, ventana de contexto,
+  URL/API key/modelo de OpenRouter, límites del agente y límites de carga.
 - **Al reiniciar**: `OLLAMA_BASE_URL`, `OLLAMA_TIMEOUT_SECONDS`, `QDRANT_URL`,
   `QDRANT_TIMEOUT_SECONDS`, `QDRANT_PREFER_GRPC`, `LOG_LEVEL`, `LOG_FORMAT` y
   `HEALTH_CHECK_TIMEOUT_SECONDS`. El valor queda persistido y el backend lo toma
   en el próximo arranque.
 
 Los secretos (`POSTGRES_PASSWORD`, `DATABASE_URL`, `QDRANT_API_KEY`,
-`OPENAI_COMPAT_API_KEY`, `WEB_SEARCH_API_KEY`, `OPENWEBUI_ADMIN_API_KEY`) nunca
-se devuelven: la API solo informa `configured: true/false`.
+`OPENROUTER_API_KEY`, `OPENAI_COMPAT_API_KEY`, `WEB_SEARCH_API_KEY`,
+`OPENWEBUI_ADMIN_API_KEY`) nunca se devuelven: la API solo informa
+`configured: true/false`.
 
 La fila **Ollama** incluye **Probar conexión**: consulta `/api/tags` contra la URL
 escrita en el formulario (sin guardarla) y, si responde, muestra un selector con
 los modelos disponibles. Elegir un modelo actualiza `OLLAMA_CHAT_MODEL`; hay que
 pulsar **Guardar cambios** para persistirlo.
+
+La fila **OpenRouter** tiene el mismo flujo: prueba `/models` con la URL, la API
+key escrita y el modelo seleccionado, sin persistirlos. El selector actualiza
+`OPENROUTER_MODEL`. Para activar OpenRouter, guardá `LLM_PROVIDER=openrouter`,
+la API key y el modelo; el cambio se aplica en la próxima consulta.
 
 ### Trazas HTTP en DEBUG
 
@@ -485,7 +508,7 @@ La explicación completa de flujos, casos de uso e interacciones está en
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| GET | `/health` | readiness: PostgreSQL, Qdrant y Ollama |
+| GET | `/health` | readiness: PostgreSQL, Qdrant y proveedor LLM activo |
 | GET | `/health/live` | liveness: solo proceso vivo |
 | POST | `/api/v1/agent/query` | coordinador: clasifica y devuelve un diagnóstico estructurado |
 | POST | `/api/v1/incidents` | crea un incidente asociado a un cliente |
@@ -518,6 +541,7 @@ La explicación completa de flujos, casos de uso e interacciones está en
 | GET | `/api/v1/settings` | configuración efectiva agrupada (secretos enmascarados) |
 | PATCH | `/api/v1/settings` | valida y persiste overrides; informa qué requiere reinicio |
 | POST | `/api/v1/settings/ollama/test` | prueba la URL de Ollama y lista sus modelos |
+| POST | `/api/v1/settings/openrouter/test` | prueba OpenRouter, valida API key y lista modelos |
 | DELETE | `/api/v1/settings/{key}` | elimina el override y vuelve al entorno/default |
 | GET | `/docs` | Swagger UI |
 | GET | `/openapi.json` | especificación OpenAPI |
@@ -535,7 +559,7 @@ validación devuelven 413/415/422 con un mensaje explícito y sin detalles inter
 | Incidentes | crea expedientes, sube múltiples logs o ZIP, analiza y descarga el informe |
 | Historial | últimas 25 consultas en `localStorage`; se pueden reabrir, borrar o vaciar |
 | Sistema | health agregado, tarjetas por componente, versión, entorno y límites |
-| Configuración | parámetros por componente, edición en caliente o con reinicio, prueba de conexión y selección de modelo de Ollama, reset, estado de PostgreSQL/Qdrant/Ollama y sincronización de Open WebUI |
+| Configuración | parámetros por componente, edición en caliente o con reinicio, selección Ollama/OpenRouter, prueba de conexión y selección de modelo, reset, estado de PostgreSQL/Qdrant/LLM y sincronización de Open WebUI |
 | Agentes | catálogo editable, alta y edición de perfiles, búsqueda en sitios de fabricante con login y selector, knowledge base por agente y reinicio de perfiles integrados |
 
 Detalles funcionales:
@@ -544,13 +568,14 @@ Detalles funcionales:
   faltante; la evidencia se muestra como `archivo:línea` con el mensaje original.
 - Pestaña JSON con el payload completo; descarga del informe en Markdown o JSON
   generada en el navegador.
-- Estados de error explícitos (503 sin Ollama, 502 respuesta inválida, 422 de
-  validación) y botón de reintento; la consulta se puede cancelar.
+- Estados de error explícitos (503 sin proveedor LLM, 502 respuesta inválida,
+  422 de validación) y botón de reintento; la consulta se puede cancelar.
 - El historial vive solo en el navegador: no hay almacenamiento del lado del
   servidor ni envío a terceros.
-- La vista Configuración muestra las dependencias (PostgreSQL, Qdrant, Ollama)
-  con su estado de health y los parámetros de cada componente; guarda solo los
-  campos modificados y avisa si alguno requiere reinicio.
+- La vista Configuración muestra las dependencias (PostgreSQL, Qdrant y el
+  proveedor LLM activo) con su estado de health y los parámetros de cada
+  componente; guarda solo los campos modificados y avisa si alguno requiere
+  reinicio.
 - La tarjeta **Open WebUI** toma URL, endpoint OpenAI-compatible y modelo de la
   configuración del backend y permite aplicarlos con un botón. No duplica
   prompts ni herramientas en la interfaz.
@@ -612,8 +637,9 @@ Estados posibles:
 | `unsupported` | producto detectado sin especialista, o tecnología no identificada |
 | `failed` | el modelo no produjo JSON válido tras el reintento de reparación |
 
-Errores de infraestructura: **503** si Ollama no responde, **502** si responde
-con un error HTTP. Los detalles internos quedan solo en el log.
+Errores de infraestructura: **503** si el proveedor LLM no responde o le falta
+configuración, **502** si responde con un error HTTP. Los detalles internos
+quedan solo en el log.
 
 Con `"strategy": "auto"` (default), si la consulta menciona varios productos con
 especialista implementado, el coordinador ejecuta un swarm controlado y devuelve
@@ -640,7 +666,7 @@ IID=$(curl -sS -X POST $BASE/api/v1/incidents \
 curl -sS -X POST $BASE/api/v1/incidents/$IID/upload \
   -F "files=@tests/fixtures/cortex_xdr_synthetic.log;type=text/plain"
 
-# 3. Analizar (determinista; include_agent=true requiere Ollama)
+# 3. Analizar (determinista; include_agent=true requiere proveedor LLM)
 curl -sS -X POST $BASE/api/v1/incidents/$IID/analyze \
   -H 'Content-Type: application/json' \
   -d '{"include_agent": false, "version": "1.0"}'
@@ -650,8 +676,8 @@ curl -sS $BASE/api/v1/incidents/$IID/report -o informe.md
 ```
 
 El análisis siempre ejecuta extracción, cronología y correlación. La búsqueda
-documental y el especialista son opcionales: si Ollama o Qdrant no están
-disponibles, el análisis se completa igual y lo informa en `warnings` y
+documental y el especialista son opcionales: si el proveedor LLM o Qdrant no
+están disponibles, el análisis se completa igual y lo informa en `warnings` y
 `not_available`.
 
 Indexación documental (solo documentos `approved`):
@@ -723,8 +749,9 @@ Cada componente devuelve `ok`, `degraded` o `unavailable`, con latencia y detall
 }
 ```
 
-- HTTP **200** si todos los componentes críticos están `ok` (aunque Ollama esté
-  caído: el estado global es `degraded`).
+- HTTP **200** si todos los componentes críticos están `ok` (aunque el proveedor
+  LLM esté caído: el estado global es `degraded`). El componente se llama
+  `ollama` u `openrouter` según `LLM_PROVIDER`.
 - HTTP **503** si un componente crítico (PostgreSQL o Qdrant) está
   `unavailable`.
 - `GET /health/live` responde 200 siempre que el proceso esté vivo; es el
@@ -782,6 +809,7 @@ Cobertura actual:
 | Agregación de health y timeouts | 8 |
 | Contrato HTTP de `/health` y `/health/live` (incluye 503 real con servicios caídos) | 8 |
 | Cliente Ollama contra servidor HTTP local real | 5 |
+| Cliente OpenRouter, autenticación y router de proveedor | 8 |
 | Detección de tecnología (reglas, límites de palabra, fallback LLM) | 8 |
 | Validación anti-alucinación (evidencia, documentación, hechos) | 4 |
 | Especialista Cortex XDR (esquema, reparación, evidencia, prompt) | 8 |
@@ -803,7 +831,7 @@ Cobertura actual:
 | Integración: PostgreSQL, Qdrant, overrides, incidentes, chat, ZIP y agentes | 14 |
 | Docker Compose: servicios, defaults y cobertura de variables | 7 |
 
-Resultado de la última ejecución: **210 pruebas Python aprobadas + 9 de
+Resultado de la última ejecución: **230 pruebas Python aprobadas + 9 de
 JavaScript**; las 14 pruebas de integración se omiten cuando no hay PostgreSQL
 ni Qdrant disponibles.
 
@@ -816,9 +844,9 @@ traversal, se puede deshabilitar con `SERVE_UI=false` y un test verifica que cad
 node --test tests/js/format.test.mjs
 ```
 
-El servidor Ollama de las pruebas es un HTTP local real con respuestas
-guionadas: ejercita el cliente, el parseo del esquema, la reparación y los
-códigos de error sin depender de un modelo.
+Los servidores Ollama y OpenRouter de las pruebas son HTTP locales reales con
+respuestas guionadas: ejercitan los clientes, el parseo del esquema, la
+reparación, la autenticación y los códigos de error sin depender de un modelo.
 
 Criterio: que el LLM genere una respuesta coherente no valida un diagnóstico.
 Las pruebas verifican contratos, estados y evidencias, no texto generado.
@@ -892,7 +920,8 @@ Pendiente (requisitos del proyecto):
 
 | Síntoma | Causa probable / solución |
 |---|---|
-| `/health` con `ollama: unavailable` | El Ollama externo no responde. Verificá `OLLAMA_BASE_URL`, que el host sea alcanzable desde el contenedor y que los modelos `gpt-oss:120b-cloud` y `nomic-embed-text` existan. |
+| `/health` con `ollama: unavailable` | El Ollama externo no responde. Verificá `OLLAMA_BASE_URL`, que el host sea alcanzable desde el contenedor y que el modelo de embeddings `nomic-embed-text` exista. Si usás chat Ollama, verificá también `gpt-oss:120b-cloud`. |
+| `/health` con `openrouter: unavailable` | OpenRouter no responde o falta configuración. Verificá `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` y que el modelo exista. |
 | `database migrations failed` | PostgreSQL no está listo o la contraseña no coincide con el volumen existente. Revisar `docker compose logs postgres`. Si cambiaste `POSTGRES_PASSWORD` sobre un volumen ya inicializado, usá la contraseña original o recreá el volumen. |
 | El backend no arranca y el log muestra `POSTGRES_PASSWORD` | `POSTGRES_PASSWORD` quedó vacío. Sin `.env`, el compose usa `tsa_local_dev_password`; si definís la variable, no la dejes en blanco. |
 | Puerto ocupado | Cambiar `API_PORT`, `OPENWEBUI_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT`. |

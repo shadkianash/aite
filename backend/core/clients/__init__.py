@@ -1,1 +1,1 @@
-"""Clients for shared infrastructure services (Qdrant, Ollama)."""
+"""Clients for shared infrastructure services (Qdrant and LLM providers)."""

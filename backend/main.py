@@ -29,6 +29,7 @@ from backend.api.system import router as system_router
 from backend.api.uploads import router as uploads_router
 from backend.config import Settings, get_settings
 from backend.core.clients.ollama import OllamaClient
+from backend.core.clients.provider import LLMRouter
 from backend.core.clients.qdrant import QdrantVectorStore
 from backend.core.db import Database
 from backend.core.health import build_health_service
@@ -83,24 +84,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         timeout_seconds=settings.ollama_timeout_seconds,
         max_payload_chars=settings.debug_log_payload_max_chars,
     )
+    llm = LLMRouter(
+        settings,
+        ollama,
+        max_payload_chars=settings.debug_log_payload_max_chars,
+    )
 
     app.state.qdrant = qdrant
     app.state.ollama = ollama
+    app.state.llm = llm
     embedder = OllamaEmbedder(ollama, settings.ollama_embedding_model)
     app.state.embedder = embedder
     app.state.retriever = KnowledgeRetriever(qdrant, embedder)
     app.state.knowledge_service = AgentKnowledgeService(qdrant, embedder)
     app.state.health_service = build_health_service(
-        settings, database=database, qdrant=qdrant, ollama=ollama
+        settings, database=database, qdrant=qdrant, llm=llm
     )
     specialists = await build_specialists(
         settings=settings,
-        llm=ollama,
+        llm=llm,
         database=database,
         retriever=app.state.retriever,
     )
     app.state.specialists = specialists
-    app.state.supervisor = Supervisor(settings=settings, llm=ollama, specialists=specialists)
+    app.state.supervisor = Supervisor(settings=settings, llm=llm, specialists=specialists)
     app.state.started_at = time.monotonic()
 
     logger.info(
@@ -108,12 +115,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         extra={
             "environment": settings.environment,
             "qdrant_url": settings.qdrant_url,
+            "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model,
             "ollama_base_url": settings.ollama_base_url,
         },
     )
     try:
         yield
     finally:
+        await llm.close()
         await ollama.close()
         await qdrant.close()
         await database.close()

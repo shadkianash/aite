@@ -17,7 +17,7 @@ from backend.agents.tooling import ToolRegistry
 from backend.agents.validation import sanitize_report
 from backend.agents.vendor_search import AgentSearchConfig
 from backend.config import Settings
-from backend.core.clients.ollama import ChatMessage, OllamaClient
+from backend.core.clients.llm import ChatMessage, LLMClient
 from backend.core.db import Database
 from backend.schemas.diagnostic import DiagnosticReport
 
@@ -77,7 +77,7 @@ class ConfigurableSpecialist(BaseSpecialist):
         self,
         *,
         profile: CustomAgentProfile,
-        llm: OllamaClient,
+        llm: LLMClient,
         settings: Settings,
         database: Database,
         tools: ToolRegistry | None = None,

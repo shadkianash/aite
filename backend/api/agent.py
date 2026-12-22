@@ -12,7 +12,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.agents.supervisor import Supervisor, SupervisorRequest
-from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.clients.llm import LLMConfigurationError, LLMResponseError, LLMUnavailableError
 from backend.core.diagnostics import current_transactions, error_detail, transaction_scope
 from backend.schemas.agent import AgentMeta, AgentQueryRequest, AgentQueryResponse
 
@@ -35,8 +35,10 @@ def get_supervisor(request: Request) -> Supervisor:
         "faltante."
     ),
     responses={
-        status.HTTP_502_BAD_GATEWAY: {"description": "Ollama devolvió una respuesta inválida"},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Ollama no está disponible"},
+        status.HTTP_502_BAD_GATEWAY: {
+            "description": "El proveedor LLM devolvió una respuesta inválida"
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "El proveedor LLM no está disponible"},
     },
 )
 async def query_agent(
@@ -68,7 +70,7 @@ async def query_agent(
                     strategy=payload.strategy,
                 )
             )
-        except OllamaUnavailableError as exc:
+        except (LLMConfigurationError, LLMUnavailableError) as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "Agent request failed: LLM unavailable",
@@ -77,12 +79,20 @@ async def query_agent(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=error_detail(
-                    "El servicio de LLM no está disponible.",
-                    error_type="llm_unavailable",
+                    (
+                        str(exc)
+                        if isinstance(exc, LLMConfigurationError)
+                        else "El servicio de LLM no está disponible."
+                    ),
+                    error_type=(
+                        "llm_configuration"
+                        if isinstance(exc, LLMConfigurationError)
+                        else "llm_unavailable"
+                    ),
                     transactions=transactions,
                 ),
             ) from None
-        except OllamaResponseError as exc:
+        except LLMResponseError as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "Agent request failed: invalid LLM response",

@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.agents.supervisor import SupervisorRequest
 from backend.analysis.chat_context import build_chat_context
-from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.clients.llm import LLMConfigurationError, LLMResponseError, LLMUnavailableError
 from backend.core.db import get_session
 from backend.core.diagnostics import current_transactions, error_detail, transaction_scope
 from backend.models.chat import IncidentChatMessage
@@ -175,7 +175,7 @@ async def post_chat(
                     technology_hint=technology_hint,
                 )
             )
-        except OllamaUnavailableError as exc:
+        except (LLMConfigurationError, LLMUnavailableError) as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "Incident chat failed: LLM unavailable",
@@ -184,12 +184,20 @@ async def post_chat(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=error_detail(
-                    "El servicio de LLM no está disponible.",
-                    error_type="llm_unavailable",
+                    (
+                        str(exc)
+                        if isinstance(exc, LLMConfigurationError)
+                        else "El servicio de LLM no está disponible."
+                    ),
+                    error_type=(
+                        "llm_configuration"
+                        if isinstance(exc, LLMConfigurationError)
+                        else "llm_unavailable"
+                    ),
                     transactions=transactions,
                 ),
             ) from None
-        except OllamaResponseError as exc:
+        except LLMResponseError as exc:
             transactions = current_transactions() or [exc.transaction]
             logger.warning(
                 "Incident chat failed: invalid LLM response",

@@ -18,7 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from backend.agents.base_agent import BaseSpecialist, SpecialistRequest
 from backend.agents.technology import Technology, TechnologyDetector, classify_technology_with_llm
 from backend.config import Settings
-from backend.core.clients.ollama import OllamaClient
+from backend.core.clients.llm import LLMClient
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ class Supervisor:
         self,
         *,
         settings: Settings,
-        llm: OllamaClient,
+        llm: LLMClient,
         specialists: dict[str, BaseSpecialist],
     ) -> None:
         self._settings = settings
@@ -162,7 +162,7 @@ class Supervisor:
             "technology_hint": request.technology_hint,
             "strategy": request.strategy,
             "candidates": [],
-            "model": self._settings.ollama_chat_model,
+            "model": self._settings.llm_model,
             "warnings": [],
         }
         final: SupervisorState = await self._graph.ainvoke(initial)
@@ -174,7 +174,7 @@ class Supervisor:
             message=final.get("message") or "",
             report=final.get("report"),
             warnings=tuple(final.get("warnings") or ()),
-            model=final.get("model") or self._settings.ollama_chat_model,
+            model=final.get("model") or self._settings.llm_model,
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
             classification_source=final.get("classification_source") or "none",
             specialists=tuple(final.get("specialists") or ()),
@@ -215,7 +215,7 @@ class Supervisor:
             detection = await classify_technology_with_llm(
                 self._llm,
                 query=state["query"],
-                model=self._settings.ollama_chat_model,
+                model=self._settings.llm_model,
             )
 
         implemented = [
@@ -344,7 +344,7 @@ class Supervisor:
                 "report": None,
                 "message": (
                     "El especialista no pudo generar un diagnóstico válido. "
-                    "Revisá el estado de Ollama y reintentá."
+                    "Revisá el estado del proveedor LLM y reintentá."
                 ),
                 "warnings": warnings,
                 "model": result.model,
@@ -407,10 +407,10 @@ class Supervisor:
                 "report": None,
                 "message": (
                     "Ninguno de los especialistas del swarm pudo generar un diagnóstico "
-                    "válido. Revisá el estado de Ollama y reintentá."
+                    "válido. Revisá el estado del proveedor LLM y reintentá."
                 ),
                 "warnings": warnings,
-                "model": self._settings.ollama_chat_model,
+                "model": self._settings.llm_model,
             }
 
         merged = self._merge_reports(reports)
@@ -423,7 +423,7 @@ class Supervisor:
             "report": merged,
             "message": merged["summary"],
             "warnings": warnings,
-            "model": self._settings.ollama_chat_model,
+            "model": self._settings.llm_model,
         }
 
     @staticmethod
@@ -519,7 +519,7 @@ class Supervisor:
             "report": None,
             "message": message.strip(),
             "warnings": list(state.get("warnings") or []),
-            "model": self._settings.ollama_chat_model,
+            "model": self._settings.llm_model,
         }
 
     async def _unsupported(self, state: SupervisorState) -> SupervisorState:

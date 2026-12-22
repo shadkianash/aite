@@ -17,7 +17,14 @@ cybersecurity support platform).
   are served by `GET/PATCH /api/v1/settings` + `DELETE /api/v1/settings/{key}`.
   `POST /api/v1/settings/ollama/test` probes `/api/tags` without persisting; the
   settings UI uses it to offer a model picker that writes `OLLAMA_CHAT_MODEL`.
-  Secrets are never serialized; only `configured` is exposed.
+  `POST /api/v1/settings/openrouter/test` probes `/models` with a typed or stored
+  API key and checks the selected model. Secrets are never serialized; only
+  `configured` is exposed.
+- Chat provider is selectable at runtime: `LLM_PROVIDER=ollama` (default) or
+  `openrouter`. `backend/core/clients/provider.py::LLMRouter` gives agents one
+  stable client and rotates the OpenRouter client when its URL/key/timeout
+  changes. `settings.llm_model` resolves the active model; Ollama remains the
+  embeddings provider for RAG.
 - Phase 3 (ingestion) is complete: `backend/parsers/` detects format/encoding/
   technology, parses LOG/TXT/CSV/JSON/JSONL/XML/ZIP, normalizes severity and
   timestamps, and stores `incident_events` (migration `0003`).
@@ -118,12 +125,12 @@ docker compose exec backend alembic upgrade head
 - Shared infrastructure (db, health, logging, clients) in `backend/core/`.
 - `LOG_LEVEL=DEBUG` enables HTTP tracing through
   `backend/core/http_logging.py`: inbound requests (client IP/body) and outbound
-  Ollama/Qdrant/Open WebUI/SearXNG calls (destination IPs/body). Payloads are
-  redacted and capped by `DEBUG_LOG_PAYLOAD_MAX_CHARS`. Full flows are documented
-  in `docs/FLUJOS_Y_ARQUITECTURA.md`.
+  Ollama/OpenRouter/Qdrant/Open WebUI/SearXNG calls (destination IPs/body).
+  Payloads are redacted and capped by `DEBUG_LOG_PAYLOAD_MAX_CHARS`. Full flows
+  are documented in `docs/FLUJOS_Y_ARQUITECTURA.md`.
 - Tests must exercise real code paths. External HTTP dependencies are simulated
-  with a local `http.server` fixture (`FakeOllamaServer` in `tests/support.py`),
-  not mocks of our own modules.
+  with local `http.server` fixtures (`FakeOllamaServer`, `FakeOpenRouterServer` in
+  `tests/support.py`), not mocks of our own modules.
 - Agent graphs use explicit TypedDict state and deterministic edges. The model
   never chooses nodes or tools; tools are called by `collect_context`.
 - New tools must be registered in `TOOL_DEFINITIONS` and `build_tool_registry`;
@@ -166,21 +173,27 @@ docker compose exec backend alembic upgrade head
   container runs as UID 1000 and host bind mounts break permissions.
   `./knowledge-base` is mounted read-only on purpose.
 - Ollama is external; Open WebUI is part of the stack. The backend and Open
-  WebUI use `OLLAMA_BASE_URL` (default `http://10.106.4.200:11434`).
+  WebUI use `OLLAMA_BASE_URL` (default `http://10.106.4.200:11434`). OpenRouter
+  is an optional chat provider; it never replaces Ollama for embeddings.
 - The stack never downloads models. The external Ollama must already expose
-  `gpt-oss:120b-cloud` and `nomic-embed-text`.
+  `nomic-embed-text`; with `LLM_PROVIDER=ollama` it must also expose
+  `gpt-oss:120b-cloud`.
 - Agent/LLM 502/503 responses carry `detail.transactions` (module, operation,
   destination host/port/IPs, HTTP status and a redacted response excerpt).
   `backend/core/diagnostics.py` collects them per request; do not log raw
   credentials or full vendor bodies.
-- `/health` returns 200 with `degraded` when only Ollama is down; 503 only when
-  PostgreSQL or Qdrant is unavailable. `/health/live` never touches dependencies.
+- `/health` returns 200 with `degraded` when only the selected LLM provider is
+  down; 503 only when PostgreSQL or Qdrant is unavailable. The probe component is
+  named `ollama` or `openrouter` according to `LLM_PROVIDER`. `/health/live` never
+  touches dependencies.
 - Health probe errors are caught and sanitized on purpose: the endpoint must not
   fail and must not leak credentials.
 - LangGraph is pinned to 1.3.2 (langchain-core 1.9.4). State keys must be listed
   in the TypedDict: LangGraph ignores undeclared channels.
 - The Ollama `format` field receives the Pydantic JSON schema of
-  `DiagnosticReport`. Requires Ollama >= 0.5 for structured outputs.
+  `DiagnosticReport`. Requires Ollama >= 0.5 for structured outputs. OpenRouter
+  receives `response_format={"type":"json_object"}` and the schema appended to
+  the system prompt; model support for JSON mode still varies.
 - Agent tests assert on structure and grounding, never on prose quality.
 - `.btn { display: inline-flex }` overrides the `hidden` attribute, so
   `[hidden] { display: none !important }` is declared in `styles.css`. Keep it.
@@ -227,8 +240,9 @@ docker compose exec backend alembic upgrade head
   declares every `Settings` field, has no `${VAR:?}` required values and that
   `.env.example` documents every interpolated variable. Update both files
   together.
-- Default chat model is `gpt-oss:120b-cloud`; embeddings use
-  `nomic-embed-text`. Both must exist in the external Ollama instance.
+- Default Ollama chat model is `gpt-oss:120b-cloud`; embeddings always use
+  `nomic-embed-text`. Both must exist in the external Ollama instance. OpenRouter
+  defaults are empty until configured.
 - Uploads need `python-multipart` (pinned in `requirements.txt`); FastAPI raises
   at import time if it is missing.
 - `backend/core/files.py` is the only place that validates names, sizes and

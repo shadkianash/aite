@@ -93,3 +93,20 @@ async def test_error_detail_is_truncated():
     detail = report.components[0].detail or ""
     assert detail.startswith("RuntimeError: ")
     assert len(detail) <= len("RuntimeError: ") + 200
+
+
+def test_factory_names_llm_probe_after_selected_provider(make_settings):
+    from backend.core.health import build_health_service
+
+    settings = make_settings(
+        llm_provider="openrouter",
+        openrouter_model="openai/gpt-4o-mini",
+    )
+    service = build_health_service(
+        settings,
+        database=object(),  # type: ignore[arg-type]
+        qdrant=object(),  # type: ignore[arg-type]
+        llm=object(),  # type: ignore[arg-type]
+    )
+
+    assert [probe.name for probe in service._probes] == ["postgres", "qdrant", "openrouter"]  # noqa: SLF001

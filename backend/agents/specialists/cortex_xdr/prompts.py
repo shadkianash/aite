@@ -10,7 +10,7 @@ import json
 from typing import Any
 
 from backend.agents.base_agent import SpecialistRequest
-from backend.core.clients.ollama import ChatMessage
+from backend.core.clients.llm import ChatMessage
 
 SYSTEM_PROMPT = """Sos un especialista senior en Palo Alto Networks Cortex XDR que asiste a un
 equipo de soporte técnico. Trabajás únicamente con la consulta del analista y con el
