@@ -98,8 +98,45 @@ export function validateQuery(text, max = 8000) {
   return { ok: true, message: "" };
 }
 
+function formatTransaction(transaction) {
+  if (!transaction || typeof transaction !== "object") return [];
+  const ips = Array.isArray(transaction.destination_ips) ? transaction.destination_ips : [];
+  const lines = [
+    `  Módulo: ${transaction.module || "—"}`,
+    `  Operación: ${transaction.operation || "—"}`,
+    `  Método: ${transaction.method || "—"}`,
+    `  URL: ${transaction.url || "—"}`,
+    `  Destino: ${transaction.destination_host || "—"}:${transaction.destination_port ?? "—"}`,
+    `  IP(s) de destino: ${ips.length ? ips.join(", ") : "no resueltas (DNS/conexión)"}`,
+  ];
+  if (transaction.status_code != null) lines.push(`  HTTP: ${transaction.status_code}`);
+  if (transaction.content_type) lines.push(`  Content-Type: ${transaction.content_type}`);
+  if (transaction.elapsed_ms != null) {
+    lines.push(`  Duración: ${formatDuration(transaction.elapsed_ms)}`);
+  }
+  if (transaction.error) lines.push(`  Error: ${transaction.error}`);
+  if (transaction.response_body) lines.push(`  Respuesta: ${transaction.response_body}`);
+  return lines;
+}
+
+export function formatApiErrorDetail(detail) {
+  const lines = [];
+  if (detail?.message) lines.push(String(detail.message));
+  if (detail?.error_type) lines.push(`Tipo de error: ${detail.error_type}`);
+  const transactions = Array.isArray(detail?.transactions) ? detail.transactions : [];
+  transactions.forEach((transaction, index) => {
+    const block = formatTransaction(transaction);
+    if (block.length) lines.push("", `Transacción ${index + 1}:`, ...block);
+  });
+  return lines.join("\n");
+}
+
 export function parseApiError(payload, status = 0) {
   if (payload && typeof payload.detail === "string") return payload.detail;
+  if (payload && payload.detail && typeof payload.detail === "object" && !Array.isArray(payload.detail)) {
+    const formatted = formatApiErrorDetail(payload.detail);
+    if (formatted) return formatted;
+  }
   if (payload && Array.isArray(payload.detail)) {
     const parts = payload.detail
       .map((item) => (item && item.msg ? String(item.msg) : ""))

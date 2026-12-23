@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from backend.agents.supervisor import Supervisor, SupervisorRequest
 from backend.core.clients.ollama import OllamaResponseError, OllamaUnavailableError
+from backend.core.diagnostics import current_transactions, error_detail, transaction_scope
 from backend.schemas.agent import AgentMeta, AgentQueryRequest, AgentQueryResponse
 
 logger = logging.getLogger(__name__)
@@ -55,29 +56,46 @@ async def query_agent(
         for turn in payload.history[-settings.agent_max_history_turns :]
     )
 
-    try:
-        outcome = await supervisor.handle(
-            SupervisorRequest(
-                query=payload.query,
-                incident_id=str(payload.incident_id) if payload.incident_id else None,
-                client_id=payload.client_id,
-                attachments=tuple(payload.attachments),
-                history=history,
-                strategy=payload.strategy,
+    with transaction_scope():
+        try:
+            outcome = await supervisor.handle(
+                SupervisorRequest(
+                    query=payload.query,
+                    incident_id=str(payload.incident_id) if payload.incident_id else None,
+                    client_id=payload.client_id,
+                    attachments=tuple(payload.attachments),
+                    history=history,
+                    strategy=payload.strategy,
+                )
             )
-        )
-    except OllamaUnavailableError:
-        logger.warning("Agent request failed: LLM unavailable")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="El servicio de LLM no está disponible.",
-        ) from None
-    except OllamaResponseError:
-        logger.warning("Agent request failed: invalid LLM response")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="El servicio de LLM devolvió una respuesta inválida.",
-        ) from None
+        except OllamaUnavailableError as exc:
+            transactions = current_transactions() or [exc.transaction]
+            logger.warning(
+                "Agent request failed: LLM unavailable",
+                extra={"transactions": transactions},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=error_detail(
+                    "El servicio de LLM no está disponible.",
+                    error_type="llm_unavailable",
+                    transactions=transactions,
+                ),
+            ) from None
+        except OllamaResponseError as exc:
+            transactions = current_transactions() or [exc.transaction]
+            logger.warning(
+                "Agent request failed: invalid LLM response",
+                extra={"transactions": transactions},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=error_detail(
+                    "El servicio de LLM devolvió una respuesta inválida.",
+                    error_type="llm_response_invalid",
+                    transactions=transactions,
+                ),
+            ) from None
 
     return AgentQueryResponse(
         conversation_id=payload.conversation_id or uuid.uuid4().hex,

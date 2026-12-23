@@ -161,6 +161,13 @@ def test_vendor_search_blocks_private_addresses_by_default(make_settings):
     assert result["enabled"] is True
     assert result["results"] == []
     assert result["errors"][0]["reason"] == "request_failed"
+    transaction = result["errors"][0]["transaction"]
+    assert transaction["module"] == "vendor_search"
+    assert transaction["operation"] == "search"
+    assert transaction["destination_host"] == "127.0.0.1"
+    assert transaction["destination_port"] == server.server_address[1]
+    assert transaction["destination_ips"] == ["127.0.0.1"]
+    assert transaction["error"]
 
 
 def test_vendor_search_reports_missing_configuration(make_settings):

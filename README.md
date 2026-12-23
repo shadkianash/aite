@@ -109,10 +109,11 @@ Decisiones relevantes:
   indiscriminadamente en Qdrant.
 - **Qdrant** almacena únicamente fragmentos documentales aprobados, con
   metadatos y colecciones separadas por tipo de conocimiento.
-- **Ollama** y **Open WebUI** se incluyen en el stack por defecto. Se puede
-  apuntar `OLLAMA_BASE_URL` a una instancia externa si ya existe una.
+- **Ollama** es un servicio externo al stack; **Open WebUI** sí se incluye.
+  El backend y Open WebUI apuntan a `OLLAMA_BASE_URL`
+  (`http://10.106.4.200:11434` por defecto).
 - Open WebUI puede conectarse al backend por el adaptador
-  `/v1/chat/completions` (API compatible con OpenAI) y usar el Ollama incluido
+  `/v1/chat/completions` (API compatible con OpenAI) y usar el Ollama externo
   para embeddings. La lógica del agente vive solo en el backend.
 - El backend es independiente de Open WebUI; la consola propia y Open WebUI
   consumen la misma API REST.
@@ -121,7 +122,7 @@ Decisiones relevantes:
 
 ```
 .
-├── docker-compose.yml          # backend + PostgreSQL + Qdrant + Ollama + Open WebUI
+├── docker-compose.yml          # backend + PostgreSQL + Qdrant + Open WebUI (Ollama externo)
 ├── Dockerfile                  # imagen del backend (usuario no root)
 ├── docker/entrypoint.sh        # migraciones + uvicorn
 ├── alembic.ini                 # configuración de migraciones
@@ -207,13 +208,17 @@ muestras reales; no se asume ningún formato propietario.
 ## 3. Requisitos
 
 - Docker Engine 24+ y Docker Compose v2.20+.
-- 8 GB de RAM recomendados (el modelo por defecto, `llama3.1:8b`, corre dentro
-  del stack) y ~8 GB de disco para imágenes, modelos y volúmenes.
-- Salida a Internet en el primer arranque para descargar imágenes y modelos.
-  Para un despliegue offline, precargá ambos antes de levantar el stack.
+- Un servidor Ollama accesible en `OLLAMA_BASE_URL`
+  (`http://10.106.4.200:11434` por defecto) con los modelos
+  `gpt-oss:120b-cloud` y `nomic-embed-text`.
+- ~8 GB de disco para imágenes y volúmenes. El consumo de RAM/GPU de los modelos
+  depende del servidor Ollama, no de este compose.
+- Salida a Internet en el primer arranque para descargar las imágenes Docker.
+  Para un despliegue offline, precargá las imágenes y los modelos en el servidor
+  Ollama antes de levantar el stack.
 
-No se requiere Python, PostgreSQL, Qdrant ni Ollama en el host: todo corre en
-contenedores.
+No se requiere Python, PostgreSQL ni Qdrant en el host: corren en contenedores.
+Ollama debe existir como servicio externo.
 
 ## 4. Puesta en marcha con Docker
 
@@ -230,8 +235,7 @@ Servicios:
 |---|---|---|
 | `postgres` | base relacional | `localhost:5432` |
 | `qdrant` | base vectorial | `localhost:6333` |
-| `ollama` | runtime de modelos | `localhost:11435` |
-| `ollama-models` | one-shot: descarga chat + embeddings | — |
+| Ollama | servicio **externo**, no lo levanta este compose | `http://10.106.4.200:11434` |
 | `backend` | API + consola | <http://localhost:8000> |
 | `open-webui` | interfaz inicial | <http://localhost:3000> |
 
@@ -241,7 +245,6 @@ Tamaños de descarga (comprimidos, aproximados):
 |---|---|---|
 | `open-webui:slim` | ~222 MB | default; sin modelos de embeddings incluidos, usa Ollama |
 | `open-webui:main` | ~1.5 GB | alternativa completa; se puede fijar con `OPENWEBUI_IMAGE` |
-| `ollama/ollama:0.5.13` | ~1.8 GB | runtime oficial, no hay variante slim |
 | `postgres:16-alpine` | ~119 MB | base relacional |
 | `qdrant/qdrant:v1.12.4` | ~78 MB | base vectorial |
 | `backend` | ~93 MB | build local: Python 3.13 slim + dependencias |
@@ -249,41 +252,25 @@ Tamaños de descarga (comprimidos, aproximados):
 Verificación:
 
 ```bash
-docker compose ps                      # backend/postgres/qdrant/ollama/open-webui healthy
-curl -s localhost:8000/health | jq     # estado agregado (ollama incluido)
+docker compose ps                      # backend/postgres/qdrant/open-webui healthy
+curl -s localhost:8000/health | jq     # estado agregado (incluye Ollama externo)
 curl -s localhost:8000/health/live     # liveness
 ```
 
 Consola web: <http://localhost:8000/ui/> (redirige desde `/`).
 
-El primer arranque descarga `llama3.1:8b` (~4.7 GB) y `nomic-embed-text`
-(~274 MB). El backend arranca sin esperar los modelos; `ollama-models` los deja
-disponibles y termina. Para un arranque más liviano, usá un modelo de 3B en
-`.env` (menor calidad de razonamiento, ~2 GB):
+El stack no descarga modelos: usa el Ollama externo configurado en
+`OLLAMA_BASE_URL` (`http://10.106.4.200:11434` por defecto). Ese servidor debe
+tener disponibles `gpt-oss:120b-cloud` y `nomic-embed-text`. Si faltan, se
+descargan en el host de Ollama, no en este compose:
 
 ```bash
-OLLAMA_CHAT_MODEL=llama3.2:3b
+ollama pull gpt-oss:120b-cloud
+ollama pull nomic-embed-text
 ```
 
-Se puede repetir la descarga sin costo si los modelos ya existen:
-
-```bash
-docker compose run --rm ollama-models
-docker compose logs -f ollama-models
-```
-
-Para usar un Ollama externo en lugar del incluido:
-
-```bash
-# En .env
-OLLAMA_BASE_URL=http://host.docker.internal:11434
-```
-
-El servicio `ollama` seguirá levantando; podés detenerlo con
-`docker compose stop ollama ollama-models` si no lo querés.
-
-En entornos sin salida a Internet, precargá las imágenes y los modelos
-(`docker save` / `docker load`, o copiá `~/.ollama/models` al volumen) antes de
+En entornos sin salida a Internet, precargá las imágenes Docker
+(`docker save` / `docker load`) y los modelos en el servidor de Ollama antes de
 levantar el stack.
 
 Documentación interactiva de la API:
@@ -348,7 +335,6 @@ autenticación: usala solo en una red interna.
 | `postgres_data` | base de datos | persistente |
 | `qdrant_data` | colecciones vectoriales | persistente |
 | `backend_storage` | uploads, procesados, informes | volumen nombrado: los bind mounts fallan si el UID del contenedor no es dueño del directorio |
-| `ollama_models` | modelos de Ollama | siempre; evita re-descargar |
 | `openwebui_data` | datos de Open WebUI | chat, configuración y caché local |
 | `./knowledge-base` | documentación curada | montado **read-only**: el servicio no puede modificar su propia base de conocimiento |
 
@@ -367,7 +353,7 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 cp .env.example .env
 # Ajustar en .env: POSTGRES_HOST=localhost, QDRANT_URL=http://localhost:6333,
-# OLLAMA_BASE_URL=http://localhost:11434, STORAGE_ROOT=./storage,
+# OLLAMA_BASE_URL=http://10.106.4.200:11434, STORAGE_ROOT=./storage,
 # KNOWLEDGE_BASE_ROOT=./knowledge-base
 .venv/bin/alembic upgrade head
 .venv/bin/uvicorn backend.main:app --reload
@@ -396,8 +382,8 @@ las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 | `POSTGRES_PASSWORD` | `tsa_local_dev_password` | default local; cambiar en `.env` |
 | `QDRANT_URL` | `http://qdrant:6333` | endpoint de Qdrant dentro del stack |
 | `QDRANT_API_KEY` | vacío | opcional |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | Ollama incluido; editable en la consola (requiere reinicio) |
-| `OLLAMA_CHAT_MODEL` | `llama3.1:8b` | modelo de chat |
+| `OLLAMA_BASE_URL` | `http://10.106.4.200:11434` | Ollama externo; editable en la consola (requiere reinicio) |
+| `OLLAMA_CHAT_MODEL` | `gpt-oss:120b-cloud` | modelo de chat |
 | `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text` | modelo de embeddings |
 | `OLLAMA_TEMPERATURE` | `0.1` | temperatura de generación |
 | `OLLAMA_NUM_CTX` | `8192` | ventana de contexto enviada a Ollama |
@@ -435,8 +421,6 @@ las replica comentadas; `.env` es opcional y solo sirve para sobreescribir. Ver
 | `API_PORT` | `8000` | puerto host del backend |
 | `OPENWEBUI_PORT` | `3000` | puerto host de Open WebUI |
 | `OPENWEBUI_IMAGE` | `ghcr.io/open-webui/open-webui:slim` | interfaz inicial (~222 MB); `:main` pesa ~1.5 GB |
-| `OLLAMA_PORT` | `11435` | puerto host de Ollama (11434 dentro del stack) |
-| `OLLAMA_KEEP_ALIVE` | `5m` | tiempo que Ollama mantiene el modelo en memoria |
 | `WEBUI_AUTH` | `false` | autenticación de Open WebUI; solo red interna |
 | `WEBUI_SECRET_KEY` | valor local | cambiar en `.env` |
 
@@ -487,6 +471,12 @@ tamaño. La búsqueda en sitios de fabricante registra estado y cabeceras, pero 
 copia el cuerpo de la respuesta para no saltarse el límite de bytes. Las trazas
 DEBUG pueden contener logs y prompts confidenciales: usarlas
 solo en entornos controlados y con retención acotada.
+
+Los errores de interacción con agentes o LLM devuelven un `detail` estructurado.
+La consola muestra el módulo, la operación, el método y la URL, el host y puerto,
+las IP(s) resueltas, el estado HTTP y un extracto redactado de la respuesta. Si
+falla la búsqueda en un sitio de fabricante, la misma respuesta incluye esa
+transacción. El extracto está acotado a 4000 caracteres.
 
 La explicación completa de flujos, casos de uso e interacciones está en
 [`docs/FLUJOS_Y_ARQUITECTURA.md`](docs/FLUJOS_Y_ARQUITECTURA.md).
@@ -609,7 +599,7 @@ Respuesta (resumida):
     "not_available": ["Versión del agente"]
   },
   "warnings": [],
-  "meta": {"model": "llama3.1:8b", "latency_ms": 4210.5, "classification_source": "rules"}
+  "meta": {"model": "gpt-oss:120b-cloud", "latency_ms": 4210.5, "classification_source": "rules"}
 }
 ```
 
@@ -690,7 +680,7 @@ agregarla manualmente:
   `docker-compose`; `http://localhost:8000/v1` desde el host.
 - **API key**: cualquier valor si `OPENAI_COMPAT_API_KEY` está vacío; si se
   configura, usá exactamente ese valor como Bearer token.
-- **Modelo**: el valor de `OLLAMA_CHAT_MODEL` (por ejemplo `llama3.1:8b`).
+- **Modelo**: el valor de `OLLAMA_CHAT_MODEL` (por ejemplo `gpt-oss:120b-cloud`).
 
 El adaptador acepta `stream: true` y devuelve SSE, pero la generación del agente
 es completa antes de emitir los fragmentos. Para el chat con logs de un
@@ -902,11 +892,10 @@ Pendiente (requisitos del proyecto):
 
 | Síntoma | Causa probable / solución |
 |---|---|
-| `/health` con `ollama: unavailable` | El servicio incluido no está sano. Revisar `docker compose ps ollama` y `docker compose logs ollama`. Si usás un Ollama externo, verificá `OLLAMA_BASE_URL`; en Linux `host.docker.internal` requiere el `extra_hosts` que ya está en el compose. |
-| `ollama-models` termina con código 1 | No pudo descargar los modelos (sin Internet, nombre inválido o espacio). Ver `docker compose logs ollama-models` y reintentar con `docker compose run --rm ollama-models`. |
+| `/health` con `ollama: unavailable` | El Ollama externo no responde. Verificá `OLLAMA_BASE_URL`, que el host sea alcanzable desde el contenedor y que los modelos `gpt-oss:120b-cloud` y `nomic-embed-text` existan. |
 | `database migrations failed` | PostgreSQL no está listo o la contraseña no coincide con el volumen existente. Revisar `docker compose logs postgres`. Si cambiaste `POSTGRES_PASSWORD` sobre un volumen ya inicializado, usá la contraseña original o recreá el volumen. |
 | El backend no arranca y el log muestra `POSTGRES_PASSWORD` | `POSTGRES_PASSWORD` quedó vacío. Sin `.env`, el compose usa `tsa_local_dev_password`; si definís la variable, no la dejes en blanco. |
-| Puerto ocupado | Cambiar `API_PORT`, `OPENWEBUI_PORT`, `OLLAMA_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT`. |
+| Puerto ocupado | Cambiar `API_PORT`, `OPENWEBUI_PORT`, `POSTGRES_PORT`, `QDRANT_HTTP_PORT` o `QDRANT_GRPC_PORT`. |
 | Open WebUI no responde en `:3000` | El primer arranque tarda 1-2 minutos. Ver `docker compose ps open-webui` y `docker compose logs open-webui`. |
 | `/health` responde 503 | PostgreSQL o Qdrant caídos; el detalle indica el componente y el error. |
 

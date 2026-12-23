@@ -117,6 +117,35 @@ test("validateQuery enforces length bounds", () => {
 
 test("parseApiError understands FastAPI payloads", () => {
   assert.equal(parseApiError({ detail: "sin servicio" }, 503), "sin servicio");
+  const detailed = parseApiError(
+    {
+      detail: {
+        message: "El servicio de LLM devolvió una respuesta inválida.",
+        error_type: "llm_response_invalid",
+        transactions: [
+          {
+            module: "ollama",
+            operation: "chat",
+            method: "POST",
+            url: "http://10.106.4.200:11434/api/chat",
+            destination_host: "10.106.4.200",
+            destination_port: 11434,
+            destination_ips: ["10.106.4.200"],
+            status_code: 200,
+            elapsed_ms: 1200,
+            response_body: '{"message":{"content":""}}',
+          },
+        ],
+      },
+    },
+    502
+  );
+  assert.match(detailed, /Tipo de error: llm_response_invalid/);
+  assert.match(detailed, /Módulo: ollama/);
+  assert.match(detailed, /Destino: 10\.106\.4\.200:11434/);
+  assert.match(detailed, /IP\(s\) de destino: 10\.106\.4\.200/);
+  assert.match(detailed, /HTTP: 200/);
+  assert.match(detailed, /Respuesta: \{"message":\{"content":""\}\}/);
   assert.equal(
     parseApiError({ detail: [{ msg: "campo inválido" }, { msg: "otro error" }] }, 422),
     "campo inválido otro error"

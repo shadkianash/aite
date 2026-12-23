@@ -24,7 +24,6 @@ BACKEND = "backend"
 DOCKER_SERVICES = {
     "postgres": "postgres",
     "qdrant": "qdrant",
-    "ollama": "ollama",
     "open-webui": "open-webui",
 }
 COMPONENTS = (BACKEND, *DOCKER_SERVICES)

@@ -14,8 +14,8 @@ def test_defaults(make_settings):
     assert settings.app_version == "0.1.0"
     assert settings.environment == "development"
     assert settings.qdrant_url == "http://localhost:6333"
-    assert settings.ollama_base_url == "http://localhost:11434"
-    assert settings.ollama_chat_model == "llama3.1:8b"
+    assert settings.ollama_base_url == "http://10.106.4.200:11434"
+    assert settings.ollama_chat_model == "gpt-oss:120b-cloud"
     assert settings.ollama_embedding_model == "nomic-embed-text"
     assert settings.postgres_pool_size == 5
     assert settings.cors_origins == []
@@ -69,11 +69,11 @@ def test_invalid_port_is_rejected(make_settings):
 def test_service_urls_lose_trailing_slashes(make_settings):
     settings = make_settings(
         qdrant_url="http://qdrant:6333/",
-        ollama_base_url="http://ollama:11434/",
+        ollama_base_url="http://10.106.4.200:11434/",
     )
 
     assert settings.qdrant_url == "http://qdrant:6333"
-    assert settings.ollama_base_url == "http://ollama:11434"
+    assert settings.ollama_base_url == "http://10.106.4.200:11434"
 
 
 def test_root_path_is_normalized(make_settings):

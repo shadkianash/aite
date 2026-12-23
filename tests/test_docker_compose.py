@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "docker-compose.yml"
 ENV_EXAMPLE = ROOT / ".env.example"
 
-SERVICES = ("postgres", "qdrant", "ollama", "ollama-models", "backend", "open-webui")
+SERVICES = ("postgres", "qdrant", "backend", "open-webui")
 
 
 def _compose() -> str:
@@ -53,11 +53,19 @@ def test_compose_backend_environment_covers_settings() -> None:
     assert not missing, f"settings sin default en compose: {sorted(missing)}"
 
 
-def test_compose_uses_bundled_services_by_default() -> None:
+def test_compose_uses_external_ollama_and_bundled_data_services() -> None:
     text = _compose()
-    assert 'OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"' in text
+    assert 'OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://10.106.4.200:11434}"' in text
+    assert 'OLLAMA_CHAT_MODEL: "${OLLAMA_CHAT_MODEL:-gpt-oss:120b-cloud}"' in text
     assert 'QDRANT_URL: "${QDRANT_URL:-http://qdrant:6333}"' in text
     assert 'POSTGRES_HOST: "postgres"' in text
+
+
+def test_compose_does_not_bundle_ollama_services() -> None:
+    text = _compose()
+    assert not re.search(r"^  ollama:$", text, re.MULTILINE)
+    assert not re.search(r"^  ollama-models:$", text, re.MULTILINE)
+    assert "ollama_models:" not in text
 
 
 def test_open_webui_defaults_to_slim_image():

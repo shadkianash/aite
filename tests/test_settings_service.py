@@ -116,7 +116,7 @@ async def test_connection_settings_require_restart(make_settings):
 
     assert result["requires_restart"] == ["ollama_base_url"]
     assert result["applied"] == []
-    assert settings.ollama_base_url == "http://localhost:11434"
+    assert settings.ollama_base_url == "http://10.106.4.200:11434"
     assert await store.load() == {"ollama_base_url": "http://host.docker.internal:11434"}
 
 
